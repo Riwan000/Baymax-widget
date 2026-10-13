@@ -511,6 +511,40 @@ def handle_session_end(session_id, cwd, payload, shell_pid):
     status_path(session_id).unlink(missing_ok=True)
 
 
+# Matches "[y/n/always/skip]" style bracket option lists in permission prompts.
+_BRACKET_CHOICES_RE = re.compile(r"\[([a-zA-Z0-9/,| ]+)\]")
+# Matches numbered-list lines like "  1. Yes" or "1) No".
+_NUMBERED_CHOICES_RE = re.compile(r"^\s*(\d+)[.)]\s+\S", re.MULTILINE)
+
+
+def parse_permission_choices(message):
+    """Parse selectable option tokens from a Claude Code permission message.
+
+    Tries two patterns in order:
+      1. Bracket list  – e.g. "[y/n/always/skip]" → ["y","n","always","skip"]
+      2. Numbered list – e.g. "1. Yes\\n2. No"    → ["1","2"]
+    Falls back to ["y","n"] when nothing is detected.
+    """
+    # Pattern 1: bracket list
+    for match in _BRACKET_CHOICES_RE.finditer(message):
+        # Split on "/" "," "|" or whitespace
+        raw = re.split(r"[/,|\s]+", match.group(1).strip())
+        choices = [c.strip().lower() for c in raw if c.strip()]
+        if choices:
+            return choices
+
+    # Pattern 2: numbered list
+    numbers = _NUMBERED_CHOICES_RE.findall(message)
+    if numbers:
+        return numbers
+
+    # Fallback
+    return ["y", "n"]
+
+
+MAX_ALERT_FULL_CHARS = 2000
+
+
 def handle_notification(session_id, cwd, payload, shell_pid):
     message = payload.get("message") or ""
     if "permission" not in message.lower():
@@ -519,6 +553,11 @@ def handle_notification(session_id, cwd, payload, shell_pid):
     path, record = load_or_create(session_id, cwd, time.time(), shell_pid)
     record["status"] = "permission"
     record["alert"] = truncate(message)
+    # Full message (up to 2000 chars) for the popup dialog
+    full = " ".join(str(message).split())
+    record["alertFull"] = full[:MAX_ALERT_FULL_CHARS]
+    # Parsed choice tokens for rendering buttons
+    record["alertChoices"] = parse_permission_choices(message)
     atomic_write(path, record)
 
 
@@ -533,9 +572,12 @@ def handle_tool_complete(session_id, cwd, payload, shell_pid):
         return
     record["status"] = "running"
     record["alert"] = ""
+    record["alertFull"] = ""
+    record["alertChoices"] = []
     record["updatedAt"] = time.time()
     record["shellPid"] = shell_pid
     atomic_write(path, record)
+
 
 
 HANDLERS = {

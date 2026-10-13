@@ -214,3 +214,72 @@ class TestMultiScreenSupport:
         # ground_y should have moved towards the screen's taskbar ground
         assert avatar._ground_y != 100
 
+
+class TestPermissionClickedSignal:
+    """Verify that clicking Baymax emits permission_clicked (list of perm
+    sessions) when in permission state, and plain clicked otherwise."""
+
+    def _simulate_click(self, avatar):
+        """Simulate a left-button press + release without dragging."""
+        press = QMouseEvent(
+            QMouseEvent.Type.MouseButtonPress,
+            QPoint(50, 50),
+            Qt.LeftButton,
+            Qt.LeftButton,
+            Qt.NoModifier,
+        )
+        release = QMouseEvent(
+            QMouseEvent.Type.MouseButtonRelease,
+            QPoint(50, 50),
+            Qt.LeftButton,
+            Qt.NoButton,
+            Qt.NoModifier,
+        )
+        avatar.mousePressEvent(press)
+        avatar.mouseReleaseEvent(release)
+
+    def test_permission_clicked_emits_all_permission_sessions(self, avatar, qapp):
+        perm_session = _make_fake_session(session_id="p1", status="permission")
+        running_session = _make_fake_session(session_id="r1", status="running")
+        avatar.set_sessions([perm_session, running_session])
+
+        permission_payloads = []
+        clicked_count = [0]
+        avatar.permission_clicked.connect(lambda sessions: permission_payloads.append(sessions))
+        avatar.clicked.connect(lambda: clicked_count.__setitem__(0, clicked_count[0] + 1))
+
+        self._simulate_click(avatar)
+        qapp.processEvents()
+
+        assert len(permission_payloads) == 1
+        emitted_statuses = {s.display_status for s in permission_payloads[0]}
+        assert emitted_statuses == {"permission"}
+        assert clicked_count[0] == 0  # plain clicked must NOT fire
+
+    def test_plain_clicked_emits_when_no_permission_sessions(self, avatar, qapp):
+        session = _make_fake_session(session_id="r2", status="running")
+        avatar.set_sessions([session])
+
+        permission_payloads = []
+        clicked_count = [0]
+        avatar.permission_clicked.connect(lambda sessions: permission_payloads.append(sessions))
+        avatar.clicked.connect(lambda: clicked_count.__setitem__(0, clicked_count[0] + 1))
+
+        self._simulate_click(avatar)
+        qapp.processEvents()
+
+        assert clicked_count[0] == 1
+        assert permission_payloads == []
+
+    def test_plain_clicked_emits_when_no_sessions(self, avatar, qapp):
+        avatar.set_sessions([])
+
+        clicked_count = [0]
+        avatar.clicked.connect(lambda: clicked_count.__setitem__(0, clicked_count[0] + 1))
+
+        self._simulate_click(avatar)
+        qapp.processEvents()
+
+        assert clicked_count[0] == 1
+
+

@@ -561,3 +561,87 @@ class TestHelpers:
         assert len(result) <= ws.MAX_TASK_CHARS
         assert result.endswith("…")
         assert ws.truncate("  spaced\n\nout  ") == "spaced out"
+
+
+class TestParsePermissionChoices:
+    """Tests for the option-token parser used by handle_notification."""
+
+    def test_bracket_slash_format(self):
+        msg = "Do you want to allow this? [y/n/always/skip]"
+        assert ws.parse_permission_choices(msg) == ["y", "n", "always", "skip"]
+
+    def test_bracket_pipe_format(self):
+        msg = "Approve? [yes|no|abort]"
+        assert ws.parse_permission_choices(msg) == ["yes", "no", "abort"]
+
+    def test_bracket_comma_format(self):
+        msg = "Choose [allow, deny]"
+        assert ws.parse_permission_choices(msg) == ["allow", "deny"]
+
+    def test_numbered_list_dot(self):
+        msg = "Options:\n1. Yes, allow\n2. No, deny\n3. Always allow"
+        assert ws.parse_permission_choices(msg) == ["1", "2", "3"]
+
+    def test_numbered_list_paren(self):
+        msg = "1) Yes\n2) No"
+        assert ws.parse_permission_choices(msg) == ["1", "2"]
+
+    def test_fallback_yn_when_no_pattern(self):
+        msg = "This operation needs permission to proceed."
+        assert ws.parse_permission_choices(msg) == ["y", "n"]
+
+    def test_bracket_takes_priority_over_numbered(self):
+        msg = "1. option\n2. other\nAnswer [y/n]"
+        assert ws.parse_permission_choices(msg) == ["y", "n"]
+
+    def test_lowercase_normalisation(self):
+        msg = "Choose [Y/N/ALWAYS]"
+        assert ws.parse_permission_choices(msg) == ["y", "n", "always"]
+
+
+class TestHandleNotificationChoices:
+    """Tests that handle_notification stores alertFull and alertChoices."""
+
+    def test_stores_alert_full_and_choices(self, status_dir, monkeypatch):
+        monkeypatch.setattr(ws, "STATUS_DIR", status_dir)
+        monkeypatch.setattr(ws, "find_stable_ancestor_pid", lambda pid: pid)
+
+        msg = "Tool needs permission to run bash. [y/n/always]"
+        ws.handle_notification("sess1", "/tmp/proj", {"message": msg}, 999)
+
+        import json
+        record = json.loads((status_dir / "sess1.json").read_text())
+        assert record["status"] == "permission"
+        assert record["alertChoices"] == ["y", "n", "always"]
+        assert record["alertFull"] == " ".join(msg.split())
+        # Original short alert still present
+        assert "alert" in record
+
+    def test_alert_full_capped_at_2000(self, status_dir, monkeypatch):
+        monkeypatch.setattr(ws, "STATUS_DIR", status_dir)
+        monkeypatch.setattr(ws, "find_stable_ancestor_pid", lambda pid: pid)
+
+        long_msg = "permission " + ("x " * 1500)
+        ws.handle_notification("sess2", "/tmp/proj", {"message": long_msg}, 999)
+
+        import json
+        record = json.loads((status_dir / "sess2.json").read_text())
+        assert len(record["alertFull"]) <= ws.MAX_ALERT_FULL_CHARS
+
+    def test_handle_tool_complete_clears_choices(self, status_dir, monkeypatch):
+        monkeypatch.setattr(ws, "STATUS_DIR", status_dir)
+        monkeypatch.setattr(ws, "find_stable_ancestor_pid", lambda pid: pid)
+
+        msg = "permission needed [y/n]"
+        ws.handle_notification("sess3", "/tmp/proj", {"message": msg}, 999)
+        ws.handle_tool_complete(
+            "sess3", "/tmp/proj",
+            {"tool_name": "bash", "tool_input": {}}, 999,
+        )
+
+        import json
+        record = json.loads((status_dir / "sess3.json").read_text())
+        assert record["status"] == "running"
+        assert record["alertFull"] == ""
+        assert record["alertChoices"] == []
+

@@ -545,17 +545,86 @@ def handle_pre_invocation(session_id, cwd, payload, shell_pid):
     print(json.dumps({"injectSteps": []}))
 
 
+MAX_ALERT_FULL_CHARS = 2000
+PERM_POLL_INTERVAL = 0.1   # seconds between response-file checks
+PERM_POLL_TIMEOUT  = 30.0  # max seconds to wait for user response
+
+# Tools that require explicit user approval via the Baymax popup before running.
+# Configure via AGY_GATED_TOOLS environment variable (comma-separated), default: run_command.
+_ENV_GATED = os.environ.get("AGY_GATED_TOOLS")
+if _ENV_GATED is not None:
+    PERMISSION_GATED_TOOLS = {t.strip() for t in _ENV_GATED.split(",") if t.strip()}
+else:
+    PERMISSION_GATED_TOOLS = set()
+
+
+def _perm_response_path(session_id):
+    """Path where the widget writes the user's decision for an AGY permission."""
+    return STATUS_DIR / f"_perm_response_{session_id}.json"
+
+
+def _wait_for_perm_response(session_id):
+    """Polls for a response file written by the widget popup.
+    Returns the decision string ("allow" or "deny"), or "deny" on timeout.
+    Deletes the response file after reading it.
+    """
+    rpath = _perm_response_path(session_id)
+    deadline = time.time() + PERM_POLL_TIMEOUT
+    while time.time() < deadline:
+        try:
+            data = json.loads(rpath.read_text(encoding="utf-8"))
+            decision = str(data.get("decision", "deny")).lower()
+            if decision == "block":
+                decision = "deny"
+            rpath.unlink(missing_ok=True)
+            return decision if decision in ("allow", "deny") else "deny"
+        except (OSError, ValueError):
+            pass
+        time.sleep(PERM_POLL_INTERVAL)
+    return "deny"  # safe default on timeout
+
+
 def handle_pre_tool_use(session_id, cwd, payload, shell_pid):
     path, record = load_or_create(session_id, cwd, time.time(), shell_pid, tool="antigravity")
     tool_call = payload.get("toolCall") or {}
     tool_name = tool_call.get("name") or ""
     tool_args = tool_call.get("args") or {}
 
+    if tool_name in PERMISSION_GATED_TOOLS:
+        # Build a human-readable description of what needs permission
+        detail = truncate(describe_tool_use(tool_name, tool_args))
+        full_desc = f"Tool: {tool_name}"
+        if detail and detail != f"Using {tool_name}":
+            full_desc = f"{full_desc} — {detail}"
+
+        record["status"] = "permission"
+        record["currentTool"] = tool_name
+        record["currentToolDetail"] = detail
+        full = " ".join(full_desc.split())
+        record["alertFull"] = full[:MAX_ALERT_FULL_CHARS]
+        record["alertChoices"] = ["allow", "deny"]
+        record["alert"] = truncate(full_desc)
+        atomic_write(path, record)
+
+        # Block until the user responds via Baymax (or timeout → deny)
+        decision = _wait_for_perm_response(session_id)
+
+        # Clear the permission state regardless of decision
+        record["status"] = "running"
+        record["alert"] = ""
+        record["alertFull"] = ""
+        record["alertChoices"] = []
+        record["updatedAt"] = time.time()
+        atomic_write(path, record)
+
+        print(json.dumps({"decision": decision}))
+        return
+
+    # Non-gated tool: just track status and allow instantly
     record["status"] = "running"
     record["currentTool"] = tool_name
     record["currentToolDetail"] = truncate(describe_tool_use(tool_name, tool_args))
     atomic_write(path, record)
-    # Contract: Return JSON decision
     print(json.dumps({"decision": "allow"}))
 
 
@@ -568,6 +637,7 @@ def handle_post_tool_use(session_id, cwd, payload, shell_pid):
         atomic_write(path, record)
     # Contract: Return empty JSON object
     print(json.dumps({}))
+
 
 
 def handle_stop(session_id, cwd, payload, shell_pid):

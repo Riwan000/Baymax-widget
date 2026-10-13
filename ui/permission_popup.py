@@ -1,0 +1,377 @@
+"""Baymax permission popup — shows all pending permission sessions as stacked
+cards so the user can respond to Claude Code / Antigravity permission prompts
+directly from the desktop widget without switching to the terminal.
+
+Each card displays:
+  - Session header (project name, tool badge, status dot)
+  - Full permission message text (word-wrapped)
+  - One button per parsed choice token (Allow / Deny / Always / Skip / …)
+
+Claude Code sessions: clicking a button launches send_permission.ps1 which
+focuses the terminal and SendKeys the answer.
+
+Antigravity sessions: clicking a button writes a response file to STATUS_DIR
+which the polling hook reads and returns as its decision.
+
+The popup auto-refreshes every second and removes resolved cards (sessions
+that are no longer in 'permission' state). It closes automatically when all
+sessions are resolved.
+"""
+
+import json
+from pathlib import Path
+
+from PySide6.QtCore import QPoint, Qt, QTimer
+from PySide6.QtGui import QColor, QFont
+from PySide6.QtWidgets import (
+    QApplication,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QScrollArea,
+    QSizePolicy,
+    QVBoxLayout,
+    QWidget,
+)
+
+import status_store
+
+SEND_PERM_SCRIPT = Path(__file__).resolve().parent.parent / "send_permission.ps1"
+
+# Friendly labels for well-known choice tokens
+CHOICE_LABELS = {
+    "y":     "Allow",
+    "yes":   "Allow",
+    "allow": "Allow",
+    "n":     "Deny",
+    "no":    "Deny",
+    "deny":  "Deny",
+    "block": "Deny",
+    "always":  "Always",
+    "never":   "Never",
+    "skip":    "Skip",
+}
+
+# Token → CSS accent colour (clean malachite and neutral slate, no red)
+CHOICE_COLORS = {
+    "y": "#00a86b",   "yes": "#00a86b",   "allow": "#00a86b",
+    "n": "#64748b",   "no":  "#64748b",   "deny":  "#64748b",  "block": "#64748b",
+    "always": "#38bdf8",
+    "never":  "#64748b",
+    "skip":   "#64748b",
+}
+
+
+def _choice_label(token):
+    return CHOICE_LABELS.get(token.lower(), token)
+
+
+def _choice_color(token):
+    return CHOICE_COLORS.get(token.lower(), "#5eead4")
+
+
+def _perm_response_path(session_id):
+    return status_store.STATUS_DIR / f"_perm_response_{session_id}.json"
+
+
+class PermissionCard(QFrame):
+    """Single card representing one session that needs permission."""
+
+    def __init__(self, session, parent=None):
+        super().__init__(parent)
+        self.session = session
+        self._resolved = False
+
+        self.setObjectName("permCard")
+        self.setStyleSheet("""
+            QFrame#permCard {
+                background-color: rgba(13, 46, 35, 180);
+                border: 1px solid rgba(0, 168, 107, 70);
+                border-radius: 10px;
+                margin: 2px 0px;
+            }
+        """)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(10, 8, 10, 10)
+        layout.setSpacing(6)
+
+        # --- Header row ---
+        header = QHBoxLayout()
+        header.setSpacing(6)
+
+        alert_icon = QLabel("⚠️")
+        alert_icon.setFont(QFont("Segoe UI", 11))
+        header.addWidget(alert_icon)
+
+        project = QLabel(session.project)
+        project.setFont(QFont("Segoe UI", 11, QFont.Bold))
+        project.setStyleSheet("color: #ffffff;")
+        header.addWidget(project)
+
+        header.addStretch()
+
+        tool_badge = QLabel(f"[{session.tool}]")
+        tool_badge.setFont(QFont("Segoe UI", 9))
+        tool_badge.setStyleSheet(
+            "color: #5eead4; background: rgba(0,168,107,30);"
+            " border: 1px solid rgba(0,168,107,60); border-radius: 4px; padding: 1px 5px;"
+        )
+        header.addWidget(tool_badge)
+
+        layout.addLayout(header)
+
+        # --- Message text ---
+        msg_text = session.alert_full or session.alert or "Approval needed"
+        msg = QLabel(msg_text)
+        msg.setWordWrap(True)
+        msg.setFont(QFont("Segoe UI", 9))
+        msg.setStyleSheet("color: #a7f3d0;")
+        msg.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        # Cap display height — use a scroll area if very long
+        if len(msg_text) > 300:
+            scroll = QScrollArea()
+            scroll.setWidget(msg)
+            scroll.setWidgetResizable(True)
+            scroll.setMaximumHeight(100)
+            scroll.setStyleSheet("background: transparent; border: none;")
+            layout.addWidget(scroll)
+        else:
+            layout.addWidget(msg)
+
+        # --- Button row ---
+        choices = session.alert_choices or ["y", "n"]
+        btn_row = QHBoxLayout()
+        btn_row.setSpacing(6)
+        btn_row.setAlignment(Qt.AlignLeft)
+
+        for token in choices:
+            label = _choice_label(token)
+            color = _choice_color(token)
+            is_allow = token.lower() in ("y", "yes", "allow", "always")
+            btn = QPushButton(label)
+            btn.setFont(QFont("Segoe UI", 9, QFont.Bold))
+            btn.setCursor(Qt.PointingHandCursor)
+            if is_allow:
+                btn.setStyleSheet(f"""
+                    QPushButton {{
+                        background: rgba(0, 168, 107, 30);
+                        color: #ffffff;
+                        border: 1px solid {color};
+                        border-radius: 6px;
+                        padding: 4px 14px;
+                    }}
+                    QPushButton:hover {{
+                        background: {color};
+                        color: #ffffff;
+                    }}
+                    QPushButton:disabled {{
+                        background: rgba(6, 26, 20, 80);
+                        color: #475569;
+                        border-color: #334155;
+                    }}
+                """)
+            else:
+                btn.setStyleSheet(f"""
+                    QPushButton {{
+                        background: rgba(148, 163, 184, 15);
+                        color: #cbd5e1;
+                        border: 1px solid {color};
+                        border-radius: 6px;
+                        padding: 4px 14px;
+                    }}
+                    QPushButton:hover {{
+                        background: rgba(148, 163, 184, 40);
+                        color: #ffffff;
+                    }}
+                    QPushButton:disabled {{
+                        background: rgba(6, 26, 20, 80);
+                        color: #475569;
+                        border-color: #334155;
+                    }}
+                """)
+            btn.clicked.connect(lambda checked=False, t=token: self._on_choice(t))
+            btn_row.addWidget(btn)
+            setattr(self, f"_btn_{token}", btn)
+
+        layout.addLayout(btn_row)
+        self._buttons = self.findChildren(QPushButton)
+
+    def _on_choice(self, token):
+        if self._resolved:
+            return
+        self._resolved = True
+
+        # Disable all buttons immediately for visual feedback
+        for btn in self._buttons:
+            btn.setEnabled(False)
+
+        session = self.session
+
+        if session.tool == "antigravity":
+            # Write response file for the polling hook
+            decision = "allow" if token in ("y", "yes", "allow", "always") else "deny"
+            rpath = _perm_response_path(session.session_id)
+            try:
+                status_store.STATUS_DIR.mkdir(parents=True, exist_ok=True)
+                rpath.write_text(
+                    json.dumps({"decision": decision}), encoding="utf-8"
+                )
+            except OSError:
+                pass
+        else:
+            # Claude Code: send keypress to terminal via PowerShell
+            if session.shell_pid and SEND_PERM_SCRIPT.exists():
+                from PySide6.QtCore import QProcess
+                QProcess.startDetached(
+                    "powershell.exe",
+                    [
+                        "-NoProfile",
+                        "-ExecutionPolicy", "Bypass",
+                        "-File", str(SEND_PERM_SCRIPT),
+                        "-ShellPid", str(session.shell_pid),
+                        "-Answer", token,
+                    ],
+                )
+
+
+class PermissionPopup(QWidget):
+    """Frameless, translucent popup showing all pending permission sessions."""
+
+    def __init__(self, sessions, parent=None):
+        super().__init__(parent)
+        self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setMinimumWidth(320)
+        self.setMaximumWidth(480)
+
+        self._root = QWidget(self)
+        self._root.setObjectName("permRoot")
+        self._root.setStyleSheet("""
+            QWidget#permRoot {
+                background-color: rgba(6, 26, 20, 248);
+                border: 1px solid rgba(0, 168, 107, 180);
+                border-radius: 14px;
+            }
+        """)
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.addWidget(self._root)
+
+        self._layout = QVBoxLayout(self._root)
+        self._layout.setContentsMargins(10, 10, 10, 10)
+        self._layout.setSpacing(4)
+
+        # Title row
+        title_row = QHBoxLayout()
+        title = QLabel("Permission Request")
+        title.setFont(QFont("Segoe UI", 10, QFont.Bold))
+        title.setStyleSheet("color: #ffffff;")
+        title_row.addWidget(title)
+        title_row.addStretch()
+
+        close_btn = QPushButton("✕")
+        close_btn.setFont(QFont("Segoe UI", 10))
+        close_btn.setCursor(Qt.PointingHandCursor)
+        close_btn.setStyleSheet("""
+            QPushButton {
+                background: transparent;
+                color: #5eead4;
+                border: none;
+                padding: 2px 6px;
+                border-radius: 5px;
+            }
+            QPushButton:hover { background: rgba(0, 168, 107, 40); color: #ffffff; }
+        """)
+        close_btn.clicked.connect(self.close)
+        title_row.addWidget(close_btn)
+        self._layout.addLayout(title_row)
+
+        # Divider
+        div = QFrame()
+        div.setFrameShape(QFrame.HLine)
+        div.setStyleSheet("background-color: rgba(0, 168, 107, 60); min-height: 1px; max-height: 1px; border: none;")
+        self._layout.addWidget(div)
+
+        # Cards container
+        self._cards_layout = QVBoxLayout()
+        self._cards_layout.setSpacing(6)
+        self._layout.addLayout(self._cards_layout)
+
+        # Session id → PermissionCard
+        self._cards: dict[str, PermissionCard] = {}
+        self._build_cards(sessions)
+
+        # Auto-refresh timer: remove resolved cards, close popup when empty
+        self._refresh_timer = QTimer(self)
+        self._refresh_timer.timeout.connect(self._auto_refresh)
+        self._refresh_timer.start(1000)
+
+    def _build_cards(self, sessions):
+        for s in sessions:
+            if s.display_status == "permission" and s.session_id not in self._cards:
+                card = PermissionCard(s)
+                self._cards[s.session_id] = card
+                self._cards_layout.addWidget(card)
+        self.adjustSize()
+
+    def update_sessions(self, sessions):
+        """Called when the user clicks Baymax again while popup is open — add
+        any new permission sessions as new cards."""
+        self._build_cards(sessions)
+
+    def _auto_refresh(self):
+        """Remove cards for sessions that are no longer in permission state."""
+        current = status_store.get_sessions()
+        perm_ids = {s.session_id for s in current if s.display_status == "permission"}
+
+        to_remove = [sid for sid in list(self._cards) if sid not in perm_ids]
+        for sid in to_remove:
+            card = self._cards.pop(sid)
+            self._cards_layout.removeWidget(card)
+            card.deleteLater()
+
+        if not self._cards:
+            self.close()
+            return
+
+        self.adjustSize()
+
+    def position_above(self, x, y, width=190):
+        """Position the popup above the Baymax avatar."""
+        self.adjustSize()
+        center_x = x + (width // 2)
+        screen = (
+            QApplication.screenAt(QPoint(int(center_x), int(y)))
+            or QApplication.primaryScreen()
+        )
+        avail = screen.availableGeometry() if screen else None
+
+        w = self.width()
+        h = self.height()
+
+        target_x = center_x - (w // 2)
+        target_y = y - h - 8
+
+        if avail is not None:
+            target_x = max(avail.x() + 10, min(target_x, avail.x() + avail.width() - w - 10))
+            target_y = max(avail.y() + 10, target_y)
+
+        self.move(int(target_x), int(target_y))
+
+    # Allow dragging the popup
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self._drag_offset = event.globalPosition().toPoint() - self.pos()
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if event.buttons() & Qt.LeftButton and hasattr(self, "_drag_offset"):
+            self.move(event.globalPosition().toPoint() - self._drag_offset)
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        self._drag_offset = None
+        super().mouseReleaseEvent(event)

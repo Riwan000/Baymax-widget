@@ -11,6 +11,8 @@ from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 import status_store
 from ui.avatar_window import AvatarWindow
 from ui.main_window import MainWindow
+from ui.permission_popup import PermissionPopup
+
 
 POLL_INTERVAL_MS = 2000
 LOCK_PATH = status_store.STATUS_DIR / "_widget.lock"
@@ -163,6 +165,26 @@ def main():
             toggle_action.setText("Hide")
 
     avatar.clicked.connect(on_avatar_clicked)
+
+    # --- Permission popup ---
+    # Keeps a reference so we can refresh it instead of creating a new one.
+    _perm_state = {"popup": None}
+
+    def on_permission_clicked(sessions):
+        existing = _perm_state["popup"]
+        if existing is not None and existing.isVisible():
+            # Refresh cards in the open popup (e.g. a new session just joined)
+            existing.update_sessions(sessions)
+            existing.raise_()
+            return
+        popup = PermissionPopup(sessions)
+        popup.position_above(avatar.x(), avatar.y(), avatar.width())
+        popup.show()
+        popup.raise_()
+        _perm_state["popup"] = popup
+
+    avatar.permission_clicked.connect(on_permission_clicked)
+
 
     menu = QMenu()
 

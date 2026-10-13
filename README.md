@@ -2,7 +2,7 @@
 
 A lightweight, always-on-top desktop widget and roaming taskbar companion (**Baymax**) for Windows that tracks your **Claude Code** and **Google Antigravity** sessions in real time.
 
-![AI Sessions Widget in Emerald theme showing permission alert, Google Antigravity and Claude Code sessions, model and context pills, and Baymax companion roaming the taskbar](docs/screenshot.png)
+![AI Sessions Widget in Emerald theme showing active Claude Code and Google Antigravity sessions, token and context pills, 1-click Permission Popup, and Baymax companion in waddling, recharge station, and superhero mech armor modes](docs/screenshot.png)
 
 > **Note:** Windows only. Built for Claude Code and Google Antigravity. Unofficial community tool, not affiliated with Anthropic or Google.
 
@@ -10,13 +10,25 @@ A lightweight, always-on-top desktop widget and roaming taskbar companion (**Bay
 
 ## Features
 
-- **Live Session Tracking**: See project names, current tasks, active tools, and status (*running*, *thinking*, *editing*, *idle*, *done*, or *waiting for permission*).
-- **Baymax Desktop Companion**: An animated companion that roams your taskbar. Waddles with task speech bubbles, sweeps a scan beam while tools run, suits up in flying superhero mech armor on permission alerts, and sleeps in his recharge box when idle.
-- **Click to Focus**: Click any session row to instantly bring its terminal or IDE window to the front. Click Baymax to toggle the widget directly above his head!
-- **Token & Model Badges**: Clear pills show the active model (e.g. `Sonnet 3.7`, `Gemini 2.5 Pro`), per-turn tokens, and total context size with color-coded alerts.
-- **Sound & Tray Alerts**: Gentle chime and tray notification when a long task (>5s) finishes, or when a session needs your approval.
-- **Task History**: Automatically logs completed tasks, duration, model, and token usage to `history.csv`.
-- **Emerald Theme**: Clean, modern dark-green glassmorphism interface with official tool logos.
+- **Live Multi-Tool Tracking**: Monitor active sessions across **Claude Code** and **Google Antigravity** side-by-side with official source logos, elapsed turn time, and real-time status (*running*, *thinking*, *editing*, *idle*, *done*, or *waiting for permission*).
+- **Tool Personality Tags**: Dynamic verbs and icons reflect what each session is actively doing (`✏️ Editing`, `⚡ Running`, `📖 Reading`, `🔍 Searching`, `🧠 Thinking`, `💤 Idle`, `✅ Done`).
+- **Baymax Desktop Companion**: An animated companion roaming your taskbar with signature Big Hero 6 mechanics:
+  - **Normal / Waddling Mode**: Classic marshmallow-white inflatable body with subtle arm sways, bouncy waddle, and iconic `( •—• )` face.
+  - **Working Mode**: Sweeping vertical emerald and white code scan beam while AI tools are running.
+  - **Alert Mode**: Suits up in Malachite & Spruce superhero mech armor with jet thrusters, wing flames, and glowing white HUD visor eyes `( •—• )` when permission is needed.
+  - **Recharge Station**: Returns to his charging bay box and deflates to sleep with animated power level bars and floating `z`s when all sessions are idle. Inflates out upon new prompts.
+  - **Clean Matte Speech Bubble**: Deep spruce `#061a14` card with malachite border and downward pointer, showing active task icons and rotating multi-task preview.
+- **1-Click Permission Popup**: When any session needs approval (e.g. `git push`, bash commands, gated tools), click Baymax to open an interactive floating card directly on your desktop:
+  - View full word-wrapped permission prompts.
+  - Click **Allow**, **Deny**, **Always**, **Skip**, etc., without having to find or switch to your terminal!
+  - **Claude Code**: Automatically focuses the terminal and types the response via Win32 process tree resolution (`send_permission.ps1`).
+  - **Google Antigravity**: Communicates decision directly via atomic response files read by the PreToolUse lifecycle hook.
+  - Cards auto-dismiss as sessions resolve.
+- **Click to Focus**: Click any session row in the widget to instantly bring its terminal or IDE window to the foreground.
+- **Token & Model Badges**: Clear badges display the active AI model (e.g. `Sonnet 3.7`, `Gemini 2.5 Pro`, `Opus 3.5`), turn token usage, and cumulative context size with multi-tier color alerts (`>100k`, `>150k`, `>200k`).
+- **Sound & System Tray Alerts**: Chimes on completed long tasks (>5s) or permission requests. The system tray icon glows green normally and turns red when permission is needed.
+- **Task History**: Automatically appends completed sessions, duration, model, and token telemetry to `history.csv`.
+- **Emerald Theme**: Modern dark-green glassmorphism interface styled in deep spruce (`#061a14`) with malachite accents (`#00a86b`).
 
 ---
 
@@ -53,16 +65,19 @@ python install.py --all
 
 ## Usage & Controls
 
-- **Click Baymax**: Shows or hides the sessions list right above him. The window smoothly resizes upward to stay anchored to him.
-- **Drag Baymax**: Move him anywhere along your taskbar or across monitors.
-- **Click a Session**: Brings that terminal or IDE window to the foreground.
-- **Header Buttons**:
-  - `▾` / `▸`: Collapse the window to just the header bar, or expand it back.
+- **Click Baymax**: 
+  - When sessions need approval, opens the **1-Click Permission Popup** directly above him.
+  - Otherwise, toggles the **AI Sessions** window anchored smoothly above his head.
+- **Drag Baymax**: Move him anywhere along your taskbar across multiple monitors with automatic taskbar edge snapping.
+- **Click a Session**: Brings that session's terminal or IDE window straight to the foreground.
+- **Header Controls**:
+  - `▾` / `▸`: Collapse the window to just the title bar, or expand it back.
   - `—`: Hide the window to the system tray.
 - **System Tray Icon**:
-  - Right-click the tray icon to **Show/Hide**, toggle **Avatar Mode** on/off, **Clear finished** sessions, or **Quit**.
-  - The icon glows green normally and turns red if any session needs your permission.
-- **Start on Windows Login (Optional)**: Run `python install.py --autostart` to start the widget when you log into Windows (remove anytime with `--remove-autostart`).
+  - Left-click tray icon to show or hide the widget.
+  - Right-click tray icon to toggle **Avatar Mode** on/off, **Clear finished** sessions, or **Quit**.
+  - The tray icon mirrors permission status (green = healthy, red = permission needed).
+- **Start on Windows Login (Optional)**: Run `python install.py --autostart` to start the widget on Windows boot (remove anytime with `--remove-autostart`).
 
 ---
 
@@ -79,21 +94,24 @@ python install.py --all
 
 ```
 widget/
-  app.py                  # Main entry point, tray icon, and polling loop
+  app.py                  # Main entry point, system tray icon, and polling loop
   status_store.py         # Reads and manages session data from disk
-  focus_session.ps1       # Script to focus terminal/IDE window on click
+  focus_session.ps1       # Win32 script to focus terminal/IDE window on row click
+  send_permission.ps1     # Win32 script to forward permission keystrokes to terminal
   install.py              # Installs hooks into Claude Code and Antigravity
   history.csv             # Completed tasks log (model, duration, tokens)
+  generate_screenshot.py  # Headless generator for documentation screenshots
   ui/
     avatar_window.py      # Baymax desktop companion roaming the taskbar
+    permission_popup.py   # 1-Click floating permission approval dialog
     main_window.py        # Frameless sessions list window
     session_row.py        # Individual session row and badge rendering
     style.qss             # Emerald glassmorphic stylesheet
-    assets/               # Tool logos (Claude, Antigravity, Cursor)
+    assets/               # Official tool logos (Claude, Antigravity, Cursor)
   hooks/
     antigravity_status.py # Google Antigravity lifecycle hook
     widget_status.py      # Claude Code lifecycle hook
-  tests/                  # Full pytest test suite
+  tests/                  # Full pytest test suite (226 unit tests)
   docs/
-    screenshot.png        # UI screenshot
+    screenshot.png        # UI and companion mascot screenshot
 ```

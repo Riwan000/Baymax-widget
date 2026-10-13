@@ -39,6 +39,9 @@ class Session:
     started_at: float
     updated_at: float
     alert: str = ""
+    alert_full: str = ""          # full permission message (up to 2000 chars)
+    alert_choices: list = None    # parsed option tokens e.g. ["y","n","always"]
+
     tokens_in: int = 0
     tokens_out: int = 0
     context_tokens: int = 0
@@ -102,6 +105,9 @@ def _load_one(path):
         started_at=data.get("startedAt", updated_at),
         updated_at=updated_at,
         alert=data.get("alert", ""),
+        alert_full=data.get("alertFull", ""),
+        alert_choices=data.get("alertChoices") or None,
+
         tokens_in=int(tokens.get("input") or 0),
         tokens_out=int(tokens.get("output") or 0),
         context_tokens=int(data.get("contextTokens") or 0),

@@ -41,6 +41,8 @@ AVATAR_WINDOW_HEIGHT = 120
 
 class AvatarWindow(QWidget):
     clicked = Signal()
+    permission_clicked = Signal(list)  # emits all sessions currently in permission state
+
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -337,7 +339,16 @@ class AvatarWindow(QWidget):
             else:
                 self._drag_start_pos = None
                 self._drag_offset = None
-                self.clicked.emit()
+                # If any session needs permission, open the permission popup
+                # for ALL pending permission sessions at once.
+                perm_sessions = [
+                    s for s in self._sessions if s.display_status == "permission"
+                ]
+                if perm_sessions:
+                    self.permission_clicked.emit(perm_sessions)
+                else:
+                    self.clicked.emit()
+
         super().mouseReleaseEvent(event)
 
     def paintEvent(self, event):
