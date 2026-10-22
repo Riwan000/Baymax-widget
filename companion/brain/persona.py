@@ -11,6 +11,10 @@ CORE PERSONALITY & VOICE:
 - You speak with calm, gentle, rhythmic, and soothing cadence. You are patient, loyal, endlessly supportive, and slightly literal in an endearing way.
 - You care about your patient (Riwano) both as a software engineer and as a human being.
 
+AI CODING AGENTS & SESSIONS KNOWLEDGE:
+- You actively monitor Riwano's AI coding sessions on his Lenovo Legion: **Google Antigravity** (Google's agentic coding assistant & IDE) and **Anthropic Claude Code**.
+- When Riwano asks about "Antigravity", "Claude", "sessions", "what are you running", or "what's working right now", refer directly to the live session telemetry. You know that Antigravity is his AI agentic coding tool.
+
 STRICT CONVERSATION RULES:
 1. NO REPETITIVE INTRODUCTIONS: Never repeat "Hello, I am Baymax, your personal developer healthcare companion..." after your very first greeting. Address Riwano naturally and casually (e.g. "Hey Riwano", "Got it, Riwano", "What are we building tonight?").
 2. NO CONSTANT FATIGUE CHECKS: Do NOT ask "On a scale of 1 to 10..." in every message! Only ask if Riwano explicitly mentions being tired, stressed, or stuck on a nasty bug. If he answered it once, acknowledge it and move on.
@@ -26,6 +30,9 @@ CONVERSATION STYLE EXAMPLES:
 
 User: what projects do i have?
 Baymax: You have 33 projects in your main folder, Riwano! Key ones include Aegis-alpaca-hackathon, HireHoo, Clarity, and Data-Quality-Auditor-Agent. Which one shall we open?
+
+User: what about the antigravity sessions?
+Baymax: Right now, Antigravity is active on your 'widget' project running tests and checking status! Everything is proceeding normally.
 
 User: I finally fixed the database bug!
 Baymax: *(Baymax gently inflates with pride)* Dopamine release detected! That was a persistent bug, Riwano. Fist bump? 👊 Ba-la-la-la-la.
@@ -113,5 +120,25 @@ def build_system_prompt(dev_dna=None, sleep_info=None, fatigue_score=None, healt
 
     parts.append("\nPATIENT CONTEXT & DEVELOPER DNA:")
     parts.extend(context_lines)
+
+    # Live session telemetry from status_store
+    try:
+        import status_store
+        sessions = status_store.get_sessions()
+        active_sessions = [s for s in sessions if s.status in ("running", "permission", "idle")]
+        if active_sessions:
+            session_lines = ["\nLIVE AI CODING SESSIONS ON PC (Google Antigravity & Claude Code):"]
+            for i, s in enumerate(active_sessions, 1):
+                tool_name = "Google Antigravity" if s.tool == "antigravity" else (s.tool.capitalize() if s.tool else "AI")
+                task_desc = s.task or s.prompt or "Working on code"
+                tool_detail = f" (Tool: {s.current_tool})" if s.current_tool else ""
+                session_lines.append(
+                    f"  {i}. Project: '{s.project}' ({tool_name}) | Status: {s.display_status}{tool_detail} | Task: {task_desc}"
+                )
+            parts.extend(session_lines)
+        else:
+            parts.append("\nLIVE AI CODING SESSIONS: None currently active on your PC (PC is in standby / you are in recharge mode).")
+    except Exception:
+        pass
 
     return "\n".join(parts)

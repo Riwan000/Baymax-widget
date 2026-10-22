@@ -8,3 +8,4 @@ history.csv
 *.db
 config.json
 status/
+companion/outputs/

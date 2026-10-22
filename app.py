@@ -1,8 +1,9 @@
 """Entry point: always-on-top widget showing live Claude Code CLI sessions."""
 
+from datetime import datetime
+from pathlib import Path
 import sys
 import winsound
-from pathlib import Path
 
 from PySide6.QtCore import QLockFile, QProcess, Qt, QTimer
 from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPixmap
@@ -81,24 +82,37 @@ def main():
 
         if bot_token:
             def _run_telegram():
+                log_file = Path(__file__).resolve().parent / "companion" / "outputs" / "telegram.log"
+                log_file.parent.mkdir(parents=True, exist_ok=True)
+
+                def _log(msg):
+                    try:
+                        with open(log_file, "a", encoding="utf-8") as f:
+                            f.write(f"[{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] {msg}\n")
+                    except Exception:
+                        pass
+
                 async def _telegram_main():
                     try:
+                        _log("Starting Telegram Bot initialization...")
                         t_app = create_telegram_app(bot_token)
                         await t_app.initialize()
                         await t_app.start()
                         await t_app.updater.start_polling()
 
                         bot_info = await t_app.bot.get_me()
-                        print(f"[Baymax] Telegram Bot Online: @{bot_info.username}")
+                        _log(f"SUCCESS: Connected to Telegram as @{bot_info.username}")
 
                         if allowed_id:
+                            _log(f"Starting SessionWatcher for User ID {allowed_id}")
                             watcher = SessionWatcher(t_app.bot, allowed_id)
                             await watcher.run_loop(poll_interval=2.0)
                         else:
+                            _log("No allowed_user_id; waiting for /start pairing...")
                             while True:
                                 await asyncio.sleep(10)
                     except Exception as err:
-                        print(f"[Baymax] Telegram error: {err}", file=sys.stderr)
+                        _log(f"ERROR: {err}")
 
                 t_loop = asyncio.new_event_loop()
                 asyncio.set_event_loop(t_loop)
