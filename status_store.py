@@ -7,7 +7,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-STATUS_DIR = Path.home() / ".claude" / "widget-status"
+STATUS_DIR = Path(os.environ.get("STATUS_DIR", Path.home() / ".claude" / "widget-status"))
 WIDGET_DIR = Path(__file__).resolve().parent
 HISTORY_CSV_PATH = WIDGET_DIR / "history.csv"
 DEFAULT_NOTIFICATION_THRESHOLD_SECONDS = float(

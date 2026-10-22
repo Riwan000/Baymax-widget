@@ -60,6 +60,55 @@ def main():
         print("Claude Sessions widget is already running.", file=sys.stderr)
         sys.exit(0)
 
+    # Initialize SQLite memory
+    try:
+        from companion.brain import memory
+        memory.init_db()
+    except Exception:
+        pass
+
+    # Launch background Telegram bridge thread if configured
+    try:
+        import asyncio
+        import threading
+        from companion.telegram_bridge import config
+        from companion.telegram_bridge.bot import create_telegram_app
+        from companion.telegram_bridge.watcher import SessionWatcher
+
+        cfg = config.load_config()
+        bot_token = cfg.get("bot_token")
+        allowed_id = cfg.get("allowed_user_id")
+
+        if bot_token:
+            def _run_telegram():
+                async def _telegram_main():
+                    try:
+                        t_app = create_telegram_app(bot_token)
+                        await t_app.initialize()
+                        await t_app.start()
+                        await t_app.updater.start_polling()
+
+                        bot_info = await t_app.bot.get_me()
+                        print(f"[Baymax] Telegram Bot Online: @{bot_info.username}")
+
+                        if allowed_id:
+                            watcher = SessionWatcher(t_app.bot, allowed_id)
+                            await watcher.run_loop(poll_interval=2.0)
+                        else:
+                            while True:
+                                await asyncio.sleep(10)
+                    except Exception as err:
+                        print(f"[Baymax] Telegram error: {err}", file=sys.stderr)
+
+                t_loop = asyncio.new_event_loop()
+                asyncio.set_event_loop(t_loop)
+                t_loop.run_until_complete(_telegram_main())
+
+            th = threading.Thread(target=_run_telegram, daemon=True, name="BaymaxTelegramThread")
+            th.start()
+    except Exception:
+        pass
+
     window = MainWindow()
     avatar = AvatarWindow()
     window.set_anchor_avatar(avatar)
@@ -69,7 +118,7 @@ def main():
     icon_permission = make_tray_icon(TRAY_COLOR_PERMISSION)
 
     tray = QSystemTrayIcon(icon_ok, app)
-    tray.setToolTip("Claude Sessions")
+    tray.setToolTip("Baymax Developer Companion — Online 🟢")
 
     # Mirror the permission state in the tray so it's visible even while
     # the window itself is hidden. Only touch the icon on actual changes -
@@ -237,6 +286,32 @@ def main():
 
     menu.addSeparator()
 
+    def show_vitals():
+        try:
+            from companion.health.sensor import health_manager
+            card = health_manager.format_summary_card()
+            tray.showMessage("Baymax Health Vitals", card, QSystemTrayIcon.Information, 8000)
+        except Exception:
+            pass
+
+    vitals_action = QAction("Health Vitals 🏥")
+    vitals_action.triggered.connect(show_vitals)
+    menu.addAction(vitals_action)
+
+    def log_water_tray():
+        try:
+            from companion.health.sensor import health_manager
+            health_manager.ergonomics.log_water(1)
+            tray.showMessage("Baymax", "Glass of water logged! Keep hydrating. 💧", QSystemTrayIcon.Information, 3000)
+        except Exception:
+            pass
+
+    water_action = QAction("Log Water 💧")
+    water_action.triggered.connect(log_water_tray)
+    menu.addAction(water_action)
+
+    menu.addSeparator()
+
     quit_action = QAction("Quit")
     quit_action.triggered.connect(app.quit)
     menu.addAction(quit_action)
@@ -262,6 +337,15 @@ def main():
             avatar.set_sessions(sessions)
         else:
             quit_if_idle(app)
+
+        # Poll developer health sensors
+        try:
+            from companion.health.sensor import health_manager
+            health_alerts = health_manager.update()
+            for alert in health_alerts:
+                tray.showMessage("Baymax Health Alert", alert, QSystemTrayIcon.Warning, 9000)
+        except Exception:
+            pass
 
     # Initial sync
     on_poll()

@@ -35,20 +35,27 @@ PERM_POLL_TIMEOUT = 30.0
 # Directory paths
 HOOK_DIR = Path(__file__).resolve().parent
 WIDGET_DIR = HOOK_DIR.parent
-STATUS_DIR = Path(os.environ.get("STATUS_DIR", WIDGET_DIR / "status"))
+STATUS_DIR = Path(os.environ.get("STATUS_DIR", Path.home() / ".claude" / "widget-status"))
 HISTORY_CSV_PATH = Path(os.environ.get("HISTORY_CSV_PATH", WIDGET_DIR / "history.csv"))
 
 # Widget application detection
-WIDGET_APP = Path(os.environ.get("WIDGET_APP", WIDGET_DIR / "widget.py"))
+WIDGET_APP = Path(os.environ.get("WIDGET_APP", WIDGET_DIR / "app.py"))
 if not WIDGET_APP.exists():
-    for candidate in ("main.py", "app.py", "gui.py"):
+    for candidate in ("widget.py", "main.py", "gui.py"):
         if (WIDGET_DIR / candidate).exists():
             WIDGET_APP = WIDGET_DIR / candidate
             break
 
+_venv_pythonw = WIDGET_DIR / ".venv" / "Scripts" / "pythonw.exe"
 _py_executable = Path(sys.executable)
 _pythonw_cand = _py_executable.with_name("pythonw.exe")
-WIDGET_PYTHONW = _pythonw_cand if _pythonw_cand.exists() else _py_executable
+
+if _venv_pythonw.exists():
+    WIDGET_PYTHONW = _venv_pythonw
+elif _pythonw_cand.exists():
+    WIDGET_PYTHONW = _pythonw_cand
+else:
+    WIDGET_PYTHONW = _py_executable
 
 # Process inspection setup via ctypes
 try:
