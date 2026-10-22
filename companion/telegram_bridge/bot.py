@@ -238,9 +238,19 @@ async def handle_chat_message(update: Update, context: ContextTypes.DEFAULT_TYPE
     await update.message.reply_text(reply_text)
 
 
+from telegram.request import HTTPXRequest
+
+
 def create_telegram_app(token: str):
-    """Builds and configures the python-telegram-bot application."""
-    app = ApplicationBuilder().token(token).build()
+    """Builds and configures the python-telegram-bot application with resilient network timeouts."""
+    request_cfg = HTTPXRequest(
+        connection_pool_size=8,
+        connect_timeout=30.0,
+        read_timeout=30.0,
+        write_timeout=30.0,
+        pool_timeout=15.0,
+    )
+    app = ApplicationBuilder().token(token).request(request_cfg).build()
 
     app.add_handler(CommandHandler("start", start_command))
     app.add_handler(CommandHandler("status", status_command))
