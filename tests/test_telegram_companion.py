@@ -3,15 +3,15 @@
 import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from companion.telegram import config
-from companion.telegram.bot import is_authorized
-from companion.telegram.watcher import SessionWatcher, execute_permission_answer
+from companion.telegram_bridge import config
+from companion.telegram_bridge.bot import is_authorized
+from companion.telegram_bridge.watcher import SessionWatcher, execute_permission_answer
 import status_store
 
 
 def test_telegram_config_save_load(tmp_path):
     test_file = tmp_path / "config.json"
-    with patch("companion.telegram.config.CONFIG_FILE", test_file):
+    with patch("companion.telegram_bridge.config.CONFIG_FILE", test_file):
         config.save_config(bot_token="TEST_TOKEN_123", allowed_user_id=987654321)
         loaded = config.load_config()
         assert loaded["bot_token"] == "TEST_TOKEN_123"
@@ -19,7 +19,7 @@ def test_telegram_config_save_load(tmp_path):
 
 
 def test_is_authorized():
-    with patch("companion.telegram.config.load_config", return_value={"allowed_user_id": 12345}):
+    with patch("companion.telegram_bridge.config.load_config", return_value={"allowed_user_id": 12345}):
         assert is_authorized(12345) is True
         assert is_authorized(99999) is False
 

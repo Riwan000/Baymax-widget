@@ -13,9 +13,9 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from companion.telegram import config
-from companion.telegram.bot import create_telegram_app
-from companion.telegram.watcher import SessionWatcher
+from companion.telegram_bridge import config
+from companion.telegram_bridge.bot import create_telegram_app
+from companion.telegram_bridge.watcher import SessionWatcher
 
 
 def prompt_for_token():

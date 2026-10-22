@@ -30,8 +30,8 @@ if str(PROJECT_ROOT) not in sys.path:
 import status_store
 from companion.brain import memory
 from companion.brain.graph import baymax_graph
-from companion.telegram import config
-from companion.telegram.watcher import SessionWatcher, execute_permission_answer
+from companion.telegram_bridge import config
+from companion.telegram_bridge.watcher import SessionWatcher, execute_permission_answer
 
 
 def is_authorized(user_id: int) -> bool:
