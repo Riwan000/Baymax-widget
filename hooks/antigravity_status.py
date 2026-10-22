@@ -12,49 +12,72 @@ Antigravity, so everything runs inside a top-level try/except, always outputs
 valid JSON response to stdout as required by the hook contract, and exits 0.
 """
 
-import csv
-import ctypes
-import json
 import os
-import re
-import subprocess
 import sys
 import time
-from ctypes import wintypes
-from datetime import datetime, timezone
+import json
+import subprocess
 from pathlib import Path
+from datetime import datetime, timezone
+import re
+import csv
 
-STATUS_DIR = Path.home() / ".claude" / "widget-status"
-MAX_STDIN_BYTES = 2_000_000
-MAX_TASK_CHARS = 200
-MAX_ANCESTOR_DEPTH = 12
-CONTEXT_TAIL_BYTES = 200_000
-
+# --- Constants & Configuration ---
 TH32CS_SNAPPROCESS = 0x00000002
+MAX_ANCESTOR_DEPTH = 15
+MAX_STDIN_BYTES = 1024 * 1024
+CONTEXT_TAIL_BYTES = 250_000
+MAX_TASK_CHARS = 100
+MAX_ALERT_FULL_CHARS = 2000
+PERM_POLL_INTERVAL = 0.1
+PERM_POLL_TIMEOUT = 30.0
 
-WIDGET_DIR = Path(__file__).resolve().parent.parent
-WIDGET_PYTHONW = WIDGET_DIR / ".venv" / "Scripts" / "pythonw.exe"
-WIDGET_APP = WIDGET_DIR / "app.py"
-HISTORY_CSV_PATH = WIDGET_DIR / "history.csv"
+# Directory paths
+HOOK_DIR = Path(__file__).resolve().parent
+WIDGET_DIR = HOOK_DIR.parent
+STATUS_DIR = Path(os.environ.get("STATUS_DIR", WIDGET_DIR / "status"))
+HISTORY_CSV_PATH = Path(os.environ.get("HISTORY_CSV_PATH", WIDGET_DIR / "history.csv"))
 
+# Widget application detection
+WIDGET_APP = Path(os.environ.get("WIDGET_APP", WIDGET_DIR / "widget.py"))
+if not WIDGET_APP.exists():
+    for candidate in ("main.py", "app.py", "gui.py"):
+        if (WIDGET_DIR / candidate).exists():
+            WIDGET_APP = WIDGET_DIR / candidate
+            break
 
-class _PROCESSENTRY32(ctypes.Structure):
-    _fields_ = [
-        ("dwSize", wintypes.DWORD),
-        ("cntUsage", wintypes.DWORD),
-        ("th32ProcessID", wintypes.DWORD),
-        ("th32DefaultHeapID", ctypes.POINTER(ctypes.c_ulong)),
-        ("th32ModuleID", wintypes.DWORD),
-        ("cntThreads", wintypes.DWORD),
-        ("th32ParentProcessID", wintypes.DWORD),
-        ("pcPriClassBase", ctypes.c_long),
-        ("dwFlags", wintypes.DWORD),
-        ("szExeFile", ctypes.c_char * 260),
-    ]
+_py_executable = Path(sys.executable)
+_pythonw_cand = _py_executable.with_name("pythonw.exe")
+WIDGET_PYTHONW = _pythonw_cand if _pythonw_cand.exists() else _py_executable
+
+# Process inspection setup via ctypes
+try:
+    import ctypes
+    from ctypes import wintypes
+    _HAS_CTYPES = True
+
+    class _PROCESSENTRY32(ctypes.Structure):
+        _fields_ = [
+            ("dwSize", wintypes.DWORD),
+            ("cntUsage", wintypes.DWORD),
+            ("th32ProcessID", wintypes.DWORD),
+            ("th32DefaultHeapID", ctypes.POINTER(ctypes.c_ulong)),
+            ("th32ModuleID", wintypes.DWORD),
+            ("cntThreads", wintypes.DWORD),
+            ("th32ParentProcessID", wintypes.DWORD),
+            ("pcPriClassBase", ctypes.c_long),
+            ("dwFlags", wintypes.DWORD),
+            ("szExeFile", ctypes.c_char * 260),
+        ]
+except Exception:
+    _HAS_CTYPES = False
+    _PROCESSENTRY32 = None
 
 
 def _snapshot_processes():
     """Returns {pid: (parent_pid, exe_name_lower)} for every running process."""
+    if not _HAS_CTYPES:
+        return {}
     kernel32 = ctypes.windll.kernel32
     snapshot = kernel32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
     if snapshot in (0, -1):
@@ -109,12 +132,12 @@ def sanitize_session_id(raw):
 
 
 def read_payload():
-    data = sys.stdin.read(MAX_STDIN_BYTES) if not sys.stdin.isatty() else ""
-    if not data.strip():
-        return {}
     try:
+        data = sys.stdin.read(MAX_STDIN_BYTES) if not sys.stdin.isatty() else ""
+        if not data.strip():
+            return {}
         return json.loads(data)
-    except ValueError:
+    except Exception:
         return {}
 
 
@@ -130,10 +153,21 @@ def load_existing(path):
 
 
 def atomic_write(path, record):
-    STATUS_DIR.mkdir(parents=True, exist_ok=True)
-    tmp_path = path.with_suffix(path.suffix + f".tmp{os.getpid()}")
-    tmp_path.write_text(json.dumps(record, indent=2), encoding="utf-8")
-    os.replace(tmp_path, path)
+    try:
+        STATUS_DIR.mkdir(parents=True, exist_ok=True)
+        tmp_path = path.with_suffix(path.suffix + f".tmp{os.getpid()}")
+        tmp_path.write_text(json.dumps(record, indent=2), encoding="utf-8")
+        try:
+            os.replace(tmp_path, path)
+        except OSError:
+            # Fallback if Windows file lock temporarily prevents atomic replacement
+            path.write_text(json.dumps(record, indent=2), encoding="utf-8")
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except Exception:
+                pass
+    except Exception:
+        pass
 
 
 HISTORY_CSV_HEADERS = [
@@ -150,20 +184,13 @@ HISTORY_CSV_HEADERS = [
 
 
 def append_to_history(record, tool="antigravity"):
-    """Appends a completed turn to HISTORY_CSV_PATH (widget folder / history.csv).
-    Safely creates the file and header if not present, and appends
-    fields: timestamp, project, cli_or_ide, model, duration_seconds,
-    prompt, tokens_in, tokens_out, context_tokens.
-    Deduplicated per turn using turnStartedAt so multiple stop events
-    don't create duplicate entries."""
+    """Appends a completed turn to HISTORY_CSV_PATH."""
     try:
         turn_started = record.get("turnStartedAt")
         if turn_started and record.get("lastLoggedTurn") == turn_started:
             return
 
-        csv_path = getattr(sys.modules.get(__name__), "HISTORY_CSV_PATH", None) or (
-            WIDGET_DIR / "history.csv"
-        )
+        csv_path = HISTORY_CSV_PATH
         csv_path.parent.mkdir(parents=True, exist_ok=True)
         file_exists = csv_path.exists() and csv_path.stat().st_size > 0
         with open(csv_path, "a", newline="", encoding="utf-8") as handle:
@@ -299,7 +326,6 @@ def detect_language_icon(cwd):
 
 try:
     import tiktoken
-
     _TIKTOKEN_ENCODER = tiktoken.get_encoding("cl100k_base")
 except Exception:
     _TIKTOKEN_ENCODER = None
@@ -315,7 +341,6 @@ def estimate_tokens(text):
             return len(_TIKTOKEN_ENCODER.encode(s, disallowed_special=()))
         except Exception:
             pass
-    # Fallback heuristic: ~4 characters per token
     return max(1, len(s) // 4)
 
 
@@ -384,8 +409,7 @@ def find_latest_turn_offset(transcript_path):
 
 
 def sum_turn_tokens(transcript_path, offset):
-    """Sums tokens (input, output) generated during the current turn from transcript_path
-    starting from `offset` (the byte offset before the current turn began)."""
+    """Sums tokens (input, output) generated during the current turn."""
     if not transcript_path:
         return None
     try:
@@ -482,7 +506,6 @@ def extract_latest_prompt(transcript_path):
             match = re.search(r"<USER_REQUEST>(.*?)</USER_REQUEST>", text, re.DOTALL)
             if match:
                 text = match.group(1).strip()
-            # Remove any surrounding tag structures
             text = re.sub(r"<[A-Z_]+>.*?</[A-Z_]+>", "", text, flags=re.DOTALL).strip()
             return truncate(text)
     return ""
@@ -506,13 +529,22 @@ def load_or_create(session_id, cwd, now, shell_pid, tool="antigravity"):
 
 
 def spawn_widget():
-    if not WIDGET_PYTHONW.exists() or not WIDGET_APP.exists():
-        return
-    subprocess.Popen(
-        [str(WIDGET_PYTHONW), str(WIDGET_APP)],
-        creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP,
-        close_fds=True,
-    )
+    try:
+        if not WIDGET_PYTHONW.exists() or not WIDGET_APP.exists():
+            return
+        flags = 0
+        if sys.platform == "win32":
+            flags = (
+                getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
+                | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+            )
+        subprocess.Popen(
+            [str(WIDGET_PYTHONW), str(WIDGET_APP)],
+            creationflags=flags,
+            close_fds=True,
+        )
+    except Exception:
+        pass
 
 
 def handle_pre_invocation(session_id, cwd, payload, shell_pid):
@@ -541,16 +573,10 @@ def handle_pre_invocation(session_id, cwd, payload, shell_pid):
 
     atomic_write(path, record)
     spawn_widget()
-    # Contract: Return JSON response
-    print(json.dumps({"injectSteps": []}))
+    print(json.dumps({"injectSteps": []}), flush=True)
 
 
-MAX_ALERT_FULL_CHARS = 2000
-PERM_POLL_INTERVAL = 0.1   # seconds between response-file checks
-PERM_POLL_TIMEOUT  = 30.0  # max seconds to wait for user response
-
-# Tools that require explicit user approval via the Baymax popup before running.
-# Configure via AGY_GATED_TOOLS environment variable (comma-separated), default: run_command.
+# Tools that require explicit user approval via popup before running.
 _ENV_GATED = os.environ.get("AGY_GATED_TOOLS")
 if _ENV_GATED is not None:
     PERMISSION_GATED_TOOLS = {t.strip() for t in _ENV_GATED.split(",") if t.strip()}
@@ -559,15 +585,12 @@ else:
 
 
 def _perm_response_path(session_id):
-    """Path where the widget writes the user's decision for an AGY permission."""
+    """Path where the widget writes the user's decision for a permission request."""
     return STATUS_DIR / f"_perm_response_{session_id}.json"
 
 
 def _wait_for_perm_response(session_id):
-    """Polls for a response file written by the widget popup.
-    Returns the decision string ("allow" or "deny"), or "deny" on timeout.
-    Deletes the response file after reading it.
-    """
+    """Polls for a response file written by the widget popup."""
     rpath = _perm_response_path(session_id)
     deadline = time.time() + PERM_POLL_TIMEOUT
     while time.time() < deadline:
@@ -576,12 +599,15 @@ def _wait_for_perm_response(session_id):
             decision = str(data.get("decision", "deny")).lower()
             if decision == "block":
                 decision = "deny"
-            rpath.unlink(missing_ok=True)
+            try:
+                rpath.unlink(missing_ok=True)
+            except Exception:
+                pass
             return decision if decision in ("allow", "deny") else "deny"
         except (OSError, ValueError):
             pass
         time.sleep(PERM_POLL_INTERVAL)
-    return "deny"  # safe default on timeout
+    return "deny"
 
 
 def handle_pre_tool_use(session_id, cwd, payload, shell_pid):
@@ -591,7 +617,6 @@ def handle_pre_tool_use(session_id, cwd, payload, shell_pid):
     tool_args = tool_call.get("args") or {}
 
     if tool_name in PERMISSION_GATED_TOOLS:
-        # Build a human-readable description of what needs permission
         detail = truncate(describe_tool_use(tool_name, tool_args))
         full_desc = f"Tool: {tool_name}"
         if detail and detail != f"Using {tool_name}":
@@ -606,10 +631,8 @@ def handle_pre_tool_use(session_id, cwd, payload, shell_pid):
         record["alert"] = truncate(full_desc)
         atomic_write(path, record)
 
-        # Block until the user responds via Baymax (or timeout → deny)
         decision = _wait_for_perm_response(session_id)
 
-        # Clear the permission state regardless of decision
         record["status"] = "running"
         record["alert"] = ""
         record["alertFull"] = ""
@@ -617,15 +640,15 @@ def handle_pre_tool_use(session_id, cwd, payload, shell_pid):
         record["updatedAt"] = time.time()
         atomic_write(path, record)
 
-        print(json.dumps({"decision": decision}))
+        print(json.dumps({"decision": decision}), flush=True)
         return
 
-    # Non-gated tool: just track status and allow instantly
+    # Non-gated tool: track status and allow immediately
     record["status"] = "running"
     record["currentTool"] = tool_name
     record["currentToolDetail"] = truncate(describe_tool_use(tool_name, tool_args))
     atomic_write(path, record)
-    print(json.dumps({"decision": "allow"}))
+    print(json.dumps({"decision": "allow"}), flush=True)
 
 
 def handle_post_tool_use(session_id, cwd, payload, shell_pid):
@@ -635,9 +658,7 @@ def handle_post_tool_use(session_id, cwd, payload, shell_pid):
         record["updatedAt"] = time.time()
         record["shellPid"] = shell_pid
         atomic_write(path, record)
-    # Contract: Return empty JSON object
-    print(json.dumps({}))
-
+    print(json.dumps({}), flush=True)
 
 
 def handle_stop(session_id, cwd, payload, shell_pid):
@@ -672,8 +693,7 @@ def handle_stop(session_id, cwd, payload, shell_pid):
 
     append_to_history(record, tool="antigravity")
     atomic_write(path, record)
-    # Contract: Return JSON decision
-    print(json.dumps({"decision": "allow"}))
+    print(json.dumps({"decision": "allow"}), flush=True)
 
 
 HANDLERS = {
@@ -692,8 +712,12 @@ def main():
     event = sys.argv[1] if len(sys.argv) > 1 else ""
     handler = HANDLERS.get(event)
     if handler is None:
-        # Always output valid JSON so Antigravity hook runner never crashes
-        print(json.dumps({}))
+        if event.lower() in ("pre-tool-use", "pretooluse"):
+            print(json.dumps({"decision": "allow"}), flush=True)
+        elif event.lower() in ("pre-invocation", "preinvocation"):
+            print(json.dumps({"injectSteps": []}), flush=True)
+        else:
+            print(json.dumps({}), flush=True)
         return
 
     payload = read_payload()
@@ -701,7 +725,12 @@ def main():
         payload.get("conversationId") or payload.get("sessionId")
     )
     if not session_id:
-        print(json.dumps({}))
+        if event.lower() in ("pre-tool-use", "pretooluse"):
+            print(json.dumps({"decision": "allow"}), flush=True)
+        elif event.lower() in ("pre-invocation", "preinvocation"):
+            print(json.dumps({"injectSteps": []}), flush=True)
+        else:
+            print(json.dumps({}), flush=True)
         return
 
     workspace_paths = payload.get("workspacePaths") or []
@@ -712,12 +741,18 @@ def main():
 
 
 if __name__ == "__main__":
+    event = sys.argv[1] if len(sys.argv) > 1 else ""
     try:
         main()
     except Exception:
-        # Fallback to outputting valid JSON
+        # Fallback ensures Antigravity is NEVER locked out if an unexpected error occurs
         try:
-            print(json.dumps({}))
+            if event.lower() in ("pre-tool-use", "pretooluse"):
+                print(json.dumps({"decision": "allow"}), flush=True)
+            elif event.lower() in ("pre-invocation", "preinvocation"):
+                print(json.dumps({"injectSteps": []}), flush=True)
+            else:
+                print(json.dumps({}), flush=True)
         except Exception:
             pass
     sys.exit(0)
