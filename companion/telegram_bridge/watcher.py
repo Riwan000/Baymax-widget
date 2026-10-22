@@ -11,6 +11,7 @@ import subprocess
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
 import status_store
+from companion.health.sensor import health_manager
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 SEND_PERM_SCRIPT = PROJECT_ROOT / "send_permission.ps1"
@@ -76,6 +77,18 @@ class SessionWatcher:
                 if warn_key not in self._last_context_warnings:
                     self._last_context_warnings.add(warn_key)
                     await self._send_token_warning(s)
+
+        # 4. Developer health alerts (late-night, eye strain, posture)
+        health_alerts = health_manager.update()
+        for alert in health_alerts:
+            try:
+                await self.bot.send_message(
+                    chat_id=self.chat_id,
+                    text=f"🏥 *Baymax Healthcare Sensor:*\n\n{alert}",
+                    parse_mode="Markdown",
+                )
+            except Exception:
+                pass
 
     async def _send_permission_alert(self, session):
         """Sends an interactive permission request card with 1-tap inline buttons."""

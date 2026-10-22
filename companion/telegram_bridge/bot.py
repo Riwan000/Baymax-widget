@@ -30,6 +30,7 @@ if str(PROJECT_ROOT) not in sys.path:
 import status_store
 from companion.brain import memory
 from companion.brain.graph import baymax_graph
+from companion.health.sensor import health_manager
 from companion.telegram_bridge import config
 from companion.telegram_bridge.watcher import SessionWatcher, execute_permission_answer
 
@@ -61,6 +62,8 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"I am connected to your Lenovo Legion. Whenever Claude Code or Antigravity "
         f"requests permission or finishes a task, I will ping you here with 1-tap approval buttons.\n\n"
         f"💡 **Available Commands:**\n"
+        f"• `/health` — Developer vitals (focus streak, sleep, breaks)\n"
+        f"• `/water` — Log a glass of water\n"
         f"• `/status` — View live coding sessions on your PC\n"
         f"• `/projects` — View your 57 registered projects\n"
         f"• `/stretch` — 60-second ergonomic posture check\n"
@@ -154,6 +157,25 @@ async def stretch_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "1. Roll your shoulders backward 5 times to release cervical spine tension.\n"
         "2. Look at an object 20 feet away for 20 seconds to relax your eye muscles.\n"
         "3. Drink a glass of water."
+    )
+
+
+async def health_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Handles /health: returns live health card."""
+    if not is_authorized(update.effective_user.id):
+        return
+    card = health_manager.format_summary_card()
+    await update.message.reply_text(f"```\n{card}\n```", parse_mode="Markdown")
+
+
+async def water_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Handles /water: logs 1 glass of water."""
+    if not is_authorized(update.effective_user.id):
+        return
+    health_manager.ergonomics.log_water(1)
+    await update.message.reply_text(
+        "*(Baymax records 1 glass of water in your health vitals)*\n\n"
+        "Hydration logged! Proper fluid intake keeps cognitive performance optimal. 💧"
     )
 
 
@@ -255,6 +277,9 @@ def create_telegram_app(token: str):
     app.add_handler(CommandHandler("start", start_command))
     app.add_handler(CommandHandler("status", status_command))
     app.add_handler(CommandHandler("projects", projects_command))
+    app.add_handler(CommandHandler("health", health_command))
+    app.add_handler(CommandHandler("vitals", health_command))
+    app.add_handler(CommandHandler("water", water_command))
     app.add_handler(CommandHandler("fistbump", fistbump_command))
     app.add_handler(CommandHandler("stretch", stretch_command))
     app.add_handler(CallbackQueryHandler(button_callback))

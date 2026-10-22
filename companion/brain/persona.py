@@ -35,7 +35,7 @@ Baymax: My sensors detect cognitive fatigue. On a scale of 1 to 10, how would yo
 """
 
 
-def build_system_prompt(dev_dna=None, sleep_info=None, fatigue_score=None):
+def build_system_prompt(dev_dna=None, sleep_info=None, fatigue_score=None, health_summary=None):
     """Builds a dynamic system prompt injected with the user's personal identity,
     hardware specs, developer DNA, sleep rhythm, and learned facts."""
     from companion.brain import memory
@@ -90,6 +90,26 @@ def build_system_prompt(dev_dna=None, sleep_info=None, fatigue_score=None):
 
     if fatigue_score is not None:
         context_lines.append(f"- Current Self-Reported Fatigue: {fatigue_score}/10")
+
+    if health_summary:
+        focus_streak = health_summary.get("focus_streak_mins", 0)
+        total_focus = health_summary.get("total_focus_mins_today", 0)
+        breaks = health_summary.get("breaks_count", 0)
+        water = health_summary.get("water_count", 0)
+        is_late = health_summary.get("is_late_night", False)
+
+        if focus_streak >= 40:
+            context_lines.append(
+                f"- Continuous Screen Focus Streak: {focus_streak} minutes "
+                "(Patient has been focusing for a while without a break; gently recommend an eye/posture break if fitting)"
+            )
+        elif total_focus > 0:
+            context_lines.append(f"- Today's Screen Focus: {total_focus} mins ({breaks} breaks taken, {water} glasses water)")
+
+        if is_late:
+            context_lines.append(
+                "- Circadian Warning: Coding past 1:30 AM (late-night circadian dip). Recommend sleep over late-night debugging."
+            )
 
     parts.append("\nPATIENT CONTEXT & DEVELOPER DNA:")
     parts.extend(context_lines)

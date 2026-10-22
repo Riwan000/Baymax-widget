@@ -13,6 +13,7 @@ sys.path.insert(0, str(PROJECT_ROOT))
 
 from companion.brain import llm, memory, persona
 from companion.brain.graph import is_satisfaction_phrase, triage_node
+from companion.health.sensor import health_manager
 from companion.scanner import project_reader
 
 
@@ -20,6 +21,7 @@ def handle_shortcut(cmd):
     """Handles instant interactive slash shortcuts."""
     cmd = cmd.lower().strip()
     if cmd in ["/fistbump", "/fist"]:
+        health_manager.frustration.reset()
         print("\nBaymax: *(Baymax gently waddles forward and extends a soft marshmallow fist)*")
         print("        Fist bump? 👊 Ba-la-la-la-la!\n")
         return True
@@ -29,6 +31,16 @@ def handle_shortcut(cmd):
         print("        1. Roll your shoulders backward 5 times to release cervical tension.")
         print("        2. Look at an object 20 feet away for 20 seconds to relax your eye muscles.")
         print("        3. Take a slow, deep breath.\n")
+        return True
+    if cmd in ["/water", "/drink"]:
+        health_manager.ergonomics.log_water(1)
+        print("\nBaymax: *(Baymax records 1 glass of water in your health vitals)*")
+        print("        Hydration logged! Proper fluid intake keeps cognitive performance optimal. 💧\n")
+        return True
+    if cmd in ["/health", "/vitals"]:
+        print("\n" + "=" * 60)
+        print(health_manager.format_summary_card())
+        print("=" * 60 + "\n")
         return True
     if cmd in ["/projects", "/list"]:
         profile = memory.get_full_profile()
@@ -60,7 +72,7 @@ def main():
     print("\n" + "=" * 65)
     print("  BAYMAX — Personal Developer Healthcare & Coding Companion")
     print("  Local Model: Ollama (llama3.1:8b) | Streaming Active")
-    print("  Shortcuts: /fistbump | /stretch | /projects | /clear | exit")
+    print("  Shortcuts: /health | /water | /stretch | /fistbump | /projects | exit")
     print("=" * 65 + "\n")
 
     history = []
@@ -73,6 +85,11 @@ def main():
     history.append({"role": "assistant", "content": initial_greet})
 
     while True:
+        # Check background health sensors (eye strain, posture, late night)
+        alerts = health_manager.update()
+        for alert in alerts:
+            print(f"\n[Baymax Sensor] {alert}\n")
+
         try:
             user_input = input("You > ").strip()
         except (KeyboardInterrupt, EOFError):
@@ -142,10 +159,16 @@ def main():
         task_type = triage_out.get("task_type", "chat")
         fatigue_score = triage_out.get("fatigue_score")
 
-        # Build dynamic prompt
+        # Build dynamic prompt with developer DNA, sleep, and health status
         dna = memory.get_dev_dna_profile()
         sleep_info = memory.get_latest_sleep()
-        sys_prompt = persona.build_system_prompt(dev_dna=dna, sleep_info=sleep_info, fatigue_score=fatigue_score)
+        health_summary = health_manager.get_health_summary()
+        sys_prompt = persona.build_system_prompt(
+            dev_dna=dna,
+            sleep_info=sleep_info,
+            fatigue_score=fatigue_score,
+            health_summary=health_summary,
+        )
 
         if task_type == "health" and fatigue_score is not None:
             sys_prompt += (

@@ -10,6 +10,7 @@ from typing import Any, Dict, List, Optional, TypedDict
 from langgraph.graph import END, START, StateGraph
 
 from companion.brain import llm, memory, persona
+from companion.health.sensor import health_manager
 
 
 class BaymaxState(TypedDict):
@@ -73,7 +74,8 @@ def triage_node(state: BaymaxState) -> Dict[str, Any]:
 def code_doctor_node(state: BaymaxState) -> Dict[str, Any]:
     """Diagnoses code errors, stack traces, and test failures using the reasoning model."""
     dna = memory.get_dev_dna_profile()
-    sys_prompt = persona.build_system_prompt(dev_dna=dna)
+    health_summary = health_manager.get_health_summary()
+    sys_prompt = persona.build_system_prompt(dev_dna=dna, health_summary=health_summary)
     sys_prompt += (
         "\n\nROLE OVERRIDE (CODE DOCTOR):\n"
         "You are diagnosing a code issue for your patient. "
@@ -81,6 +83,9 @@ def code_doctor_node(state: BaymaxState) -> Dict[str, Any]:
         "2. Suggest the exact, minimal correction without unnecessary fluff.\n"
         "3. Conclude with a calm reassurance."
     )
+
+    # Track frustration / consecutive errors
+    spike_warning = health_manager.frustration.record_error()
 
     prompt = state.get("user_message", "")
     if state.get("error_context"):
@@ -95,6 +100,9 @@ def code_doctor_node(state: BaymaxState) -> Dict[str, Any]:
 
     # Clean up DeepSeek reasoning tags if present
     cleaned = re.sub(r"<think>.*?</think>", "", raw_response, flags=re.DOTALL).strip()
+    if spike_warning:
+        cleaned = f"{cleaned}\n\n{spike_warning}"
+
     return {"response": cleaned}
 
 
@@ -102,7 +110,12 @@ def health_node(state: BaymaxState) -> Dict[str, Any]:
     """Provides gentle ergonomic, eye-care, and fatigue advice."""
     score = state.get("fatigue_score")
     sleep_info = memory.get_latest_sleep()
-    sys_prompt = persona.build_system_prompt(sleep_info=sleep_info, fatigue_score=score)
+    health_summary = health_manager.get_health_summary()
+    sys_prompt = persona.build_system_prompt(
+        sleep_info=sleep_info,
+        fatigue_score=score,
+        health_summary=health_summary,
+    )
 
     if score is not None:
         sys_prompt += (
@@ -134,7 +147,13 @@ def conversational_node(state: BaymaxState) -> Dict[str, Any]:
     """General conversation in Baymax's authentic movie persona."""
     dna = memory.get_dev_dna_profile()
     sleep_info = memory.get_latest_sleep()
-    sys_prompt = persona.build_system_prompt(dev_dna=dna, sleep_info=sleep_info, fatigue_score=state.get("fatigue_score"))
+    health_summary = health_manager.get_health_summary()
+    sys_prompt = persona.build_system_prompt(
+        dev_dna=dna,
+        sleep_info=sleep_info,
+        fatigue_score=state.get("fatigue_score"),
+        health_summary=health_summary,
+    )
 
     reply = llm.query_baymax(
         system_prompt=sys_prompt,
