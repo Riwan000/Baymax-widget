@@ -238,9 +238,54 @@ def get_user_facts(category=None, db_path=DB_PATH):
     conn = get_connection(db_path)
     cur = conn.cursor()
     if category:
-        cur.execute("SELECT category, fact, source FROM user_facts WHERE category = ? ORDER BY created_at DESC", (category,))
+        cur.execute("SELECT id, category, fact, source FROM user_facts WHERE category = ? ORDER BY created_at DESC", (category,))
     else:
-        cur.execute("SELECT category, fact, source FROM user_facts ORDER BY category, created_at DESC")
+        cur.execute("SELECT id, category, fact, source FROM user_facts ORDER BY category, created_at DESC")
     rows = cur.fetchall()
     conn.close()
-    return [{"category": row["category"], "fact": row["fact"], "source": row["source"]} for row in rows]
+    return [{"id": row["id"], "category": row["category"], "fact": row["fact"], "source": row["source"]} for row in rows]
+
+
+def delete_user_fact(fact_id, db_path=DB_PATH):
+    """Deletes a learned fact by id. Returns True if a row was removed."""
+    conn = get_connection(db_path)
+    cur = conn.cursor()
+    cur.execute("DELETE FROM user_facts WHERE id = ?", (fact_id,))
+    removed = cur.rowcount > 0
+    conn.commit()
+    conn.close()
+    return removed
+
+
+def get_sleep_history(days=14, db_path=DB_PATH):
+    """Returns the most recent sleep entries, oldest first (for charting)."""
+    conn = get_connection(db_path)
+    cur = conn.cursor()
+    cur.execute(
+        "SELECT date, wake_time, sleep_time, duration_hours FROM circadian_sleep ORDER BY date DESC LIMIT ?",
+        (days,),
+    )
+    rows = cur.fetchall()
+    conn.close()
+    return [
+        {
+            "date": row["date"],
+            "wake_time": row["wake_time"],
+            "sleep_time": row["sleep_time"],
+            "rest_hours": row["duration_hours"],
+        }
+        for row in reversed(rows)
+    ]
+
+
+def get_fatigue_history(limit=20, db_path=DB_PATH):
+    """Returns recent self-reported fatigue scores, oldest first."""
+    conn = get_connection(db_path)
+    cur = conn.cursor()
+    cur.execute(
+        "SELECT timestamp, fatigue_score FROM health_vitals WHERE fatigue_score IS NOT NULL ORDER BY id DESC LIMIT ?",
+        (limit,),
+    )
+    rows = cur.fetchall()
+    conn.close()
+    return [{"timestamp": row["timestamp"], "score": row["fatigue_score"]} for row in reversed(rows)]

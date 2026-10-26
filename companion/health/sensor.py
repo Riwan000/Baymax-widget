@@ -9,6 +9,7 @@ from datetime import datetime, time as dtime, timedelta
 import os
 from pathlib import Path
 import sys
+import threading
 from typing import Any, Dict, List, Optional
 
 from companion.brain import memory
@@ -137,16 +138,32 @@ class ErgonomicsTracker:
         self._last_posture_alert_streak = 0
         self._last_water_alert_streak = 0
         self._was_idle = False
+        self._streak_seconds = 0.0
+        self._focus_seconds_today = 0.0
+        self._today = self._last_update_time.date()
+        # update() is called from both the Qt poll timer and the Telegram watcher thread
+        self._lock = threading.Lock()
 
     def update(self, idle_seconds: float, now: Optional[datetime] = None) -> List[str]:
         """Updates focus streaks and break counts based on idle duration.
 
         Returns list of newly triggered alert notifications.
         """
-        now = now or datetime.now()
+        with self._lock:
+            return self._update_locked(idle_seconds, now or datetime.now())
+
+    def _update_locked(self, idle_seconds, now):
         alerts = []
         elapsed_seconds = max(0.0, (now - self._last_update_time).total_seconds())
         self._last_update_time = now
+
+        # Reset daily counters at midnight
+        if now.date() != self._today:
+            self._today = now.date()
+            self._focus_seconds_today = 0.0
+            self.total_focus_mins_today = 0
+            self.breaks_count = 0
+            self.water_count = 0
 
         # Consider user idle if no input for 5 minutes (300 seconds)
         is_currently_idle = idle_seconds >= 300.0
@@ -161,17 +178,19 @@ class ErgonomicsTracker:
                     db_path=self.db_path,
                 )
             self._was_idle = True
+            self._streak_seconds = 0.0
             self.focus_streak_mins = 0
             self._last_eye_alert_streak = 0
             self._last_posture_alert_streak = 0
             return alerts
 
-        # User is active
+        # User is active. Accumulate fractional seconds: the daemon polls every
+        # ~2s, so flooring each gap to whole minutes would never advance.
         self._was_idle = False
-        elapsed_mins = int(elapsed_seconds // 60)
-        if elapsed_mins > 0:
-            self.focus_streak_mins += elapsed_mins
-            self.total_focus_mins_today += elapsed_mins
+        self._streak_seconds += elapsed_seconds
+        self._focus_seconds_today += elapsed_seconds
+        self.focus_streak_mins = int(self._streak_seconds // 60)
+        self.total_focus_mins_today = int(self._focus_seconds_today // 60)
 
         # 1. 20-20-20 Eye Strain Alert (every 20 mins of focus)
         if self.focus_streak_mins >= 20 and (self.focus_streak_mins - self._last_eye_alert_streak) >= 20:

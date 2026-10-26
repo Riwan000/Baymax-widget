@@ -1,0 +1,303 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Baymax Mission Control</title>
+<style>
+  :root {
+    --bg: #04110d; --panel: #071d16; --panel2: #0a2a20; --line: #134636;
+    --mal: #00a86b; --mal-soft: #00a86b33; --text: #e6f4ee; --muted: #8fb5a6;
+    --amber: #f5b942; --red: #ef4444; --sky: #38bdf8;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+    font-family: "Segoe UI", system-ui, sans-serif; font-size: 14px; }
+  header { display: flex; align-items: center; gap: 14px; padding: 14px 22px;
+    border-bottom: 1px solid var(--line); background: var(--panel); position: sticky; top: 0; z-index: 5; }
+  .face { width: 34px; height: 34px; border-radius: 50%; background: #fff; position: relative; flex: none; }
+  .face::before, .face::after { content: ""; position: absolute; top: 14px; width: 6px; height: 6px; border-radius: 50%; background: #0b1220; }
+  .face::before { left: 8px; } .face::after { right: 8px; }
+  .face i { position: absolute; top: 16px; left: 12px; right: 12px; height: 2px; background: #0b1220; }
+  h1 { font-size: 16px; margin: 0; letter-spacing: .3px; }
+  .sub { color: var(--muted); font-size: 12px; }
+  .live { margin-left: auto; display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--red); }
+  .dot.on { background: var(--mal); box-shadow: 0 0 0 0 var(--mal); animation: pulse 2s infinite; }
+  @keyframes pulse { 0% { box-shadow: 0 0 0 0 #00a86b88; } 70% { box-shadow: 0 0 0 8px #00a86b00; } 100% { box-shadow: 0 0 0 0 #00a86b00; } }
+  nav { display: flex; gap: 6px; padding: 12px 22px 0; }
+  nav button { background: none; border: 1px solid transparent; color: var(--muted); padding: 8px 14px;
+    border-radius: 8px 8px 0 0; cursor: pointer; font: inherit; }
+  nav button.active { color: var(--text); background: var(--panel); border-color: var(--line); border-bottom-color: var(--panel); }
+  main { padding: 0 22px 30px; }
+  .view { display: none; background: var(--panel); border: 1px solid var(--line); border-radius: 0 10px 10px 10px; padding: 18px; }
+  .view.active { display: block; }
+  .grid { display: grid; gap: 14px; }
+  .cards { grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); }
+  .two { grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); margin-top: 14px; }
+  .card { background: var(--panel2); border: 1px solid var(--line); border-radius: 10px; padding: 14px; }
+  .card h3 { margin: 0 0 10px; font-size: 12px; text-transform: uppercase; letter-spacing: .8px; color: var(--muted); font-weight: 600; }
+  .big { font-size: 30px; font-weight: 700; }
+  .big small { font-size: 13px; color: var(--muted); font-weight: 400; margin-left: 4px; }
+  .bar { height: 6px; border-radius: 3px; background: #0f3a2c; margin-top: 10px; overflow: hidden; }
+  .bar > div { height: 100%; background: var(--mal); transition: width .6s; }
+  .bar.warn > div { background: var(--amber); }
+  .btn { background: var(--mal); color: #fff; border: 0; border-radius: 7px; padding: 7px 12px; cursor: pointer; font: inherit; font-weight: 600; }
+  .btn:hover { filter: brightness(1.12); }
+  .btn.ghost { background: transparent; border: 1px solid var(--line); color: var(--text); }
+  .btn.deny { background: #475569; }
+  .btn.sm { padding: 4px 9px; font-size: 12px; }
+  .scale { display: flex; gap: 4px; flex-wrap: wrap; margin-top: 8px; }
+  .scale button { width: 28px; height: 28px; border-radius: 6px; border: 1px solid var(--line); background: transparent; color: var(--text); cursor: pointer; }
+  .scale button:hover { background: var(--mal-soft); }
+  svg text { fill: var(--muted); font-size: 10px; }
+  .banner { padding: 10px 14px; border-radius: 8px; background: #3b2a0a; border: 1px solid #7a5512; color: #ffd48a; margin-bottom: 14px; display: none; }
+  .session { display: grid; grid-template-columns: 1fr auto; gap: 6px 14px; padding: 14px; border-radius: 10px;
+    border: 1px solid var(--line); background: var(--panel2); margin-bottom: 10px; }
+  .session.permission { border-color: var(--amber); box-shadow: 0 0 0 1px #f5b94244 inset; }
+  .session .name { font-weight: 700; font-size: 15px; }
+  .pill { display: inline-block; padding: 2px 8px; border-radius: 99px; font-size: 11px; border: 1px solid var(--line); color: var(--muted); margin-left: 6px; }
+  .pill.running { color: var(--mal); border-color: var(--mal); }
+  .pill.permission { color: var(--amber); border-color: var(--amber); }
+  .pill.agy { color: var(--sky); border-color: #1e5a7a; }
+  .meta { color: var(--muted); font-size: 12px; grid-column: 1 / -1; }
+  .task { grid-column: 1 / -1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .alert { grid-column: 1 / -1; background: #1c1606; border: 1px solid #5c4410; border-radius: 6px; padding: 8px 10px;
+    font-family: Consolas, monospace; font-size: 12px; white-space: pre-wrap; max-height: 120px; overflow: auto; }
+  .actions { grid-column: 1 / -1; display: flex; gap: 8px; }
+  .empty { color: var(--muted); text-align: center; padding: 40px 0; }
+  .tags { display: flex; flex-wrap: wrap; gap: 6px; }
+  .tag { padding: 4px 10px; border-radius: 99px; background: var(--mal-soft); border: 1px solid #0d5c40; font-size: 12px; }
+  table { width: 100%; border-collapse: collapse; }
+  td, th { text-align: left; padding: 7px 6px; border-bottom: 1px solid var(--line); font-size: 13px; vertical-align: top; }
+  th { color: var(--muted); font-weight: 600; font-size: 11px; text-transform: uppercase; letter-spacing: .6px; }
+  input, select { background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 7px 9px; font: inherit; }
+  .row { display: flex; gap: 8px; margin-top: 10px; }
+  .row input { flex: 1; }
+  details { margin-bottom: 8px; } summary { cursor: pointer; color: var(--text); padding: 4px 0; }
+  .ws { display: flex; flex-wrap: wrap; gap: 6px; padding: 6px 0 4px 14px; }
+  .ws span { font-size: 12px; color: var(--muted); background: var(--bg); border: 1px solid var(--line); border-radius: 5px; padding: 2px 7px; }
+  .toast { position: fixed; bottom: 20px; right: 20px; background: var(--panel2); border: 1px solid var(--mal); padding: 10px 14px; border-radius: 8px; opacity: 0; transition: opacity .3s; pointer-events: none; }
+  .toast.show { opacity: 1; }
+</style>
+</head>
+<body>
+<header>
+  <div class="face"><i></i></div>
+  <div>
+    <h1>Baymax Mission Control</h1>
+    <div class="sub" id="clock">—</div>
+  </div>
+  <div class="live"><span class="dot" id="liveDot"></span><span id="liveText">Connecting…</span></div>
+</header>
+
+<nav>
+  <button data-view="medical" class="active">🏥 Medical Bay</button>
+  <button data-view="radar">⚡ Session Radar <span id="permBadge"></span></button>
+  <button data-view="brain">🧠 Brain Inspector</button>
+</nav>
+
+<main>
+  <!-- MEDICAL BAY -->
+  <section class="view active" id="medical">
+    <div class="banner" id="lateBanner">🌙 It's past 1:30 AM. Nothing good is ever committed after 2 AM, Riwano. Please rest.</div>
+    <div class="grid cards">
+      <div class="card"><h3>Focus streak</h3><div class="big" id="vStreak">0<small>min</small></div>
+        <div class="bar" id="streakBar"><div style="width:0"></div></div>
+        <div class="sub" id="streakHint" style="margin-top:6px">Eye break every 20 min</div></div>
+      <div class="card"><h3>Focus today</h3><div class="big" id="vToday">0<small>min</small></div>
+        <div class="sub" style="margin-top:6px"><span id="vBreaks">0</span> breaks taken</div></div>
+      <div class="card"><h3>Hydration</h3><div class="big" id="vWater">0<small>glasses</small></div>
+        <button class="btn sm" style="margin-top:8px" onclick="logWater()">+1 glass 💧</button></div>
+      <div class="card"><h3>Last rest</h3><div class="big" id="vRest">—</div>
+        <div class="sub" id="vWake" style="margin-top:6px"></div></div>
+      <div class="card"><h3>How tired are you? (1–10)</h3>
+        <div class="scale" id="fatigueScale"></div>
+        <div class="sub" id="vFatigue" style="margin-top:8px"></div></div>
+    </div>
+    <div class="grid two">
+      <div class="card"><h3>Sleep — last 14 nights (hours)</h3><div id="sleepChart"></div></div>
+      <div class="card"><h3>Fatigue check-ins</h3><div id="fatigueChart"></div></div>
+    </div>
+  </section>
+
+  <!-- SESSION RADAR -->
+  <section class="view" id="radar">
+    <div id="sessionList"></div>
+    <div class="grid two">
+      <div class="card"><h3>AI agent time per day (minutes)</h3><div id="historyChart"></div></div>
+      <div class="card"><h3>Most active projects (14 days)</h3><div id="topProjects"></div></div>
+    </div>
+  </section>
+
+  <!-- BRAIN INSPECTOR -->
+  <section class="view" id="brain">
+    <div class="grid two" style="margin-top:0">
+      <div class="card"><h3>Developer DNA</h3><div id="dna"></div></div>
+      <div class="card"><h3>Profile</h3><table id="profile"></table></div>
+    </div>
+    <div class="grid two">
+      <div class="card"><h3>Workspaces</h3><div id="workspaces"></div></div>
+      <div class="card"><h3>Learned facts</h3>
+        <table><thead><tr><th>Category</th><th>Fact</th><th></th></tr></thead><tbody id="facts"></tbody></table>
+        <div class="row">
+          <select id="factCat"><option>preference</option><option>habit</option><option>identity</option><option>project</option><option>hardware</option></select>
+          <input id="factText" placeholder="Teach Baymax something about you…" maxlength="500">
+          <button class="btn" onclick="addFact()">Add</button>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+<div class="toast" id="toast"></div>
+
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const api = async (path, opts = {}) => {
+  const r = await fetch(path, { headers: { "Content-Type": "application/json" }, ...opts });
+  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.statusText);
+  return r.json();
+};
+function toast(msg) { const t = $("toast"); t.textContent = msg; t.classList.add("show"); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove("show"), 2200); }
+
+// Tabs
+document.querySelectorAll("nav button").forEach(b => b.onclick = () => {
+  document.querySelectorAll("nav button").forEach(x => x.classList.toggle("active", x === b));
+  document.querySelectorAll(".view").forEach(v => v.classList.toggle("active", v.id === b.dataset.view));
+  if (b.dataset.view === "brain") loadMemory();
+  if (b.dataset.view === "radar") loadHistory();
+});
+
+// Bar chart (pure SVG)
+function barChart(el, items, { max, color = "#00a86b", warnBelow, unit = "" } = {}) {
+  if (!items.length) { el.innerHTML = '<div class="empty">No data yet — Baymax is still learning your rhythm.</div>'; return; }
+  const W = 520, H = 170, pad = 22, bw = (W - pad * 2) / items.length;
+  const top = max || Math.max(1, ...items.map(i => i.value || 0)) * 1.15;
+  let s = `<svg viewBox="0 0 ${W} ${H + 18}" width="100%">`;
+  items.forEach((it, i) => {
+    const v = it.value || 0, h = (v / top) * H, x = pad + i * bw + bw * 0.15, y = H - h;
+    const c = warnBelow != null && v > 0 && v < warnBelow ? "#f5b942" : color;
+    s += `<rect x="${x}" y="${y}" width="${bw * 0.7}" height="${Math.max(h, v ? 2 : 0)}" rx="3" fill="${c}"><title>${esc(it.label)}: ${v}${unit}</title></rect>`;
+    if (items.length <= 16) s += `<text x="${x + bw * 0.35}" y="${H + 13}" text-anchor="middle">${esc(it.short)}</text>`;
+  });
+  if (warnBelow != null) { const y = H - (warnBelow / top) * H; s += `<line x1="${pad}" x2="${W - pad}" y1="${y}" y2="${y}" stroke="#f5b94266" stroke-dasharray="4 4"/>`; }
+  el.innerHTML = s + "</svg>";
+}
+const shortDate = d => d ? d.slice(5).replace("-", "/") : "";
+
+// Live stream
+let lastSessions = [];
+function renderVitals(v) {
+  $("vStreak").innerHTML = `${v.focus_streak_mins}<small>min</small>`;
+  const pct = Math.min(100, (v.focus_streak_mins % 20) / 20 * 100 || (v.focus_streak_mins ? 100 : 0));
+  $("streakBar").firstElementChild.style.width = pct + "%";
+  $("streakBar").classList.toggle("warn", v.focus_streak_mins >= 50);
+  $("streakHint").textContent = v.focus_streak_mins >= 50 ? "Time to stand up and stretch 🧘" : `Next eye break in ${20 - (v.focus_streak_mins % 20)} min`;
+  $("vToday").innerHTML = `${v.total_focus_mins_today}<small>min</small>`;
+  $("vBreaks").textContent = v.breaks_count;
+  $("vWater").innerHTML = `${v.water_count}<small>glasses</small>`;
+  $("vRest").innerHTML = v.rest_hours ? `${v.rest_hours}<small>h</small>` : "—";
+  $("vWake").textContent = v.wake_time ? `Woke at ${v.wake_time.slice(0, 5)}${v.sleep_deficit ? " · mild sleep debt" : ""}` : "Not tracked yet";
+  $("lateBanner").style.display = v.is_late_night ? "block" : "none";
+}
+
+function fmtDur(sec) { sec = Math.max(0, Math.floor(sec)); const m = Math.floor(sec / 60), s = sec % 60; return m ? `${m}m ${s}s` : `${s}s`; }
+
+let lastSig = "";
+function renderSessions(sessions) {
+  lastSessions = sessions;
+  const perms = sessions.filter(s => s.status === "permission").length;
+  $("permBadge").innerHTML = perms ? `<span class="pill permission">${perms}</span>` : "";
+  document.title = perms ? `(${perms}) Approval needed — Baymax` : "Baymax Mission Control";
+  // Rebuild only on real changes, so buttons aren't replaced under the cursor mid-click
+  const sig = JSON.stringify(sessions.map(s => [s.id, s.status, s.task, s.current_tool_detail, s.alert, s.context_label, s.turn_started_at]));
+  if (sig === lastSig) return;
+  lastSig = sig;
+  const list = $("sessionList");
+  if (!sessions.length) { list.innerHTML = '<div class="empty">💤 No AI coding sessions right now. Baymax is recharging.</div>'; return; }
+  list.innerHTML = sessions.map(s => {
+    const timer = s.status === "running" && s.turn_started_at ? `<span class="timer" data-start="${s.turn_started_at}"></span>` : "";
+    return `<div class="session ${s.status}">
+      <div><span class="name">${esc(s.project)}</span>
+        <span class="pill ${s.tool === "antigravity" ? "agy" : ""}">${esc(s.tool_label)}</span>
+        <span class="pill ${s.status}">${esc(s.status)}</span></div>
+      <div class="sub">${timer}</div>
+      ${s.task ? `<div class="task" title="${esc(s.task)}">${esc(s.task)}</div>` : ""}
+      <div class="meta">${s.current_tool ? `🔧 ${esc(s.current_tool_detail || s.current_tool)}` : ""}${s.model ? ` · ${esc(s.model)}` : ""}${s.context_label ? ` · ${esc(s.context_label)} ctx` : ""}</div>
+      ${s.status === "permission" ? `<div class="alert">${esc(s.alert || "Approval required")}</div>
+        <div class="actions"><button class="btn" onclick="decide('${esc(s.id)}','allow')">✅ Approve</button>
+        <button class="btn deny" onclick="decide('${esc(s.id)}','deny')">❌ Deny</button></div>` : ""}
+    </div>`;
+  }).join("");
+  tickTimers();
+}
+function tickTimers() {
+  const now = Date.now() / 1000;
+  document.querySelectorAll(".timer").forEach(t => t.textContent = fmtDur(now - parseFloat(t.dataset.start)));
+}
+
+function connect() {
+  const es = new EventSource("/api/events");
+  es.onopen = () => { $("liveDot").classList.add("on"); $("liveText").textContent = "Live"; };
+  es.onmessage = e => {
+    const d = JSON.parse(e.data);
+    $("clock").textContent = new Date(d.time).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit", second: "2-digit" });
+    renderVitals(d.vitals);
+    renderSessions(d.sessions);
+  };
+  es.onerror = () => { $("liveDot").classList.remove("on"); $("liveText").textContent = "Reconnecting…"; };
+}
+
+// Actions
+async function logWater() { const r = await api("/api/health/water", { method: "POST" }); $("vWater").innerHTML = `${r.water_count}<small>glasses</small>`; toast("Hydration logged 💧"); }
+async function setFatigue(n) {
+  await api("/api/health/fatigue", { method: "POST", body: JSON.stringify({ score: n }) });
+  $("vFatigue").textContent = n <= 4 ? "Healthy flow state. Keep going!" : n <= 7 ? "Moderate strain — 5 min break + water." : "Please step away for 15–20 minutes.";
+  toast(`Fatigue ${n}/10 recorded`); loadHealth();
+}
+async function decide(id, decision) {
+  try { await api(`/api/sessions/${encodeURIComponent(id)}/permission`, { method: "POST", body: JSON.stringify({ decision }) }); toast(decision === "allow" ? "Approved ✅" : "Denied ❌"); }
+  catch (e) { toast("Failed: " + e.message); }
+}
+async function addFact() {
+  const fact = $("factText").value.trim(); if (!fact) return;
+  await api("/api/memory/facts", { method: "POST", body: JSON.stringify({ category: $("factCat").value, fact }) });
+  $("factText").value = ""; toast("Baymax will remember that"); loadMemory();
+}
+async function deleteFact(id) { await api(`/api/memory/facts/${id}`, { method: "DELETE" }); loadMemory(); }
+
+// Loaders
+async function loadHealth() {
+  const h = await api("/api/health");
+  barChart($("sleepChart"), h.sleep_history.map(s => ({ value: s.rest_hours || 0, label: s.date, short: shortDate(s.date) })), { max: 10, warnBelow: 6.5, unit: "h" });
+  barChart($("fatigueChart"), h.fatigue_history.map(f => ({ value: f.score, label: f.timestamp, short: shortDate((f.timestamp || "").slice(0, 10)) })), { max: 10, color: "#38bdf8", unit: "/10" });
+}
+async function loadHistory() {
+  const h = await api("/api/history");
+  barChart($("historyChart"), h.daily.map(d => ({ value: d.minutes, label: `${d.date} (${d.prompts} prompts)`, short: shortDate(d.date) })), { unit: " min" });
+  const max = Math.max(1, ...h.top_projects.map(p => p.prompts));
+  $("topProjects").innerHTML = h.top_projects.length ? h.top_projects.map(p => `
+    <div style="margin-bottom:9px"><div style="display:flex;justify-content:space-between"><span>${esc(p.project)}</span><span class="sub">${p.prompts} prompts</span></div>
+    <div class="bar"><div style="width:${p.prompts / max * 100}%"></div></div></div>`).join("") : '<div class="empty">No prompts logged yet.</div>';
+}
+async function loadMemory() {
+  const m = await api("/api/memory");
+  const groups = Object.entries(m.dna).filter(([, v]) => v.length);
+  $("dna").innerHTML = groups.length ? groups.map(([k, v]) => `<div style="margin-bottom:10px"><div class="sub" style="margin-bottom:5px;text-transform:capitalize">${esc(k)}</div>
+    <div class="tags">${v.map(x => `<span class="tag">${esc(x)}</span>`).join("")}</div></div>`).join("") : '<div class="empty">Run a scan to build your DNA.</div>';
+  $("profile").innerHTML = Object.entries(m.profile).map(([k, v]) => `<tr><th>${esc(k.replace(/_/g, " "))}</th><td>${esc(v)}</td></tr>`).join("");
+  $("workspaces").innerHTML = Object.entries(m.workspaces).map(([k, v]) => `<details><summary>${esc(k)} <span class="sub">(${v.length})</span></summary>
+    <div class="ws">${v.map(p => `<span>${esc(p)}</span>`).join("")}</div></details>`).join("") || '<div class="empty">No workspaces registered.</div>';
+  $("facts").innerHTML = m.facts.map(f => `<tr><td><span class="pill">${esc(f.category)}</span></td><td>${esc(f.fact)}</td>
+    <td><button class="btn ghost sm" onclick="deleteFact(${f.id})">✕</button></td></tr>`).join("") || '<tr><td colspan="3" class="sub">No facts yet.</td></tr>';
+}
+
+// Boot
+$("fatigueScale").innerHTML = Array.from({ length: 10 }, (_, i) => `<button onclick="setFatigue(${i + 1})">${i + 1}</button>`).join("");
+setInterval(tickTimers, 1000);  // tick running timers in place between snapshots
+setInterval(loadHealth, 60000);
+connect(); loadHealth(); loadHistory();
+</script>
+</body>
+</html>

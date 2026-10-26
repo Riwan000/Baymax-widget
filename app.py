@@ -123,6 +123,23 @@ def main():
     except Exception:
         pass
 
+    # Launch background Mission Control Web API server
+    try:
+        from companion.dashboard.server import start_in_thread
+        dash_log = Path(__file__).resolve().parent / "companion" / "outputs" / "dashboard.log"
+        dash_log.parent.mkdir(parents=True, exist_ok=True)
+
+        def _log_dashboard(msg):
+            try:
+                with open(dash_log, "a", encoding="utf-8") as f:
+                    f.write(f"[{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] {msg}\n")
+            except Exception:
+                pass
+
+        start_in_thread(log=_log_dashboard)
+    except Exception:
+        pass
+
     window = MainWindow()
     avatar = AvatarWindow()
     window.set_anchor_avatar(avatar)
@@ -270,6 +287,17 @@ def main():
 
     toggle_action.triggered.connect(toggle_visibility)
     menu.addAction(toggle_action)
+
+    def open_mission_control():
+        dash_script = Path(__file__).resolve().parent / "companion" / "dashboard" / "app_window.py"
+        pythonw_cand = Path(__file__).resolve().parent / ".venv" / "Scripts" / "pythonw.exe"
+        if not pythonw_cand.exists():
+            pythonw_cand = Path(sys.executable)
+        QProcess.startDetached(str(pythonw_cand), [str(dash_script)])
+
+    dashboard_action = QAction("Open Mission Control 🚀")
+    dashboard_action.triggered.connect(open_mission_control)
+    menu.addAction(dashboard_action)
 
     avatar_action = QAction("Avatar Mode")
     avatar_action.setCheckable(True)
