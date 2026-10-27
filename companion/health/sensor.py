@@ -83,6 +83,12 @@ class CircadianTracker:
                         duration_hours=round(rest_hours, 1) if rest_hours else None,
                         db_path=self.db_path,
                     )
+                    if now.hour < 8:
+                        try:
+                            from companion.game.engine import get_game_engine
+                            get_game_engine(self.db_path).unlock_achievement("early_bird")
+                        except Exception:
+                            pass
 
             # Bedtime tracking: if active after 22:00 or before 05:00, update tonight's latest sleep timestamp
             if now.hour >= 22 or now.hour < 5:
@@ -100,6 +106,13 @@ class CircadianTracker:
                 # Don't alert more than once every 60 minutes
                 if not self._last_alerted_late_night or (now - self._last_alerted_late_night).total_seconds() >= 3600:
                     self._last_alerted_late_night = now
+                    try:
+                        from companion.game.engine import get_game_engine
+                        game = get_game_engine(self.db_path)
+                        game.unlock_achievement("night_owl")
+                        game.adjust_hp(-10, "Late-night work")
+                    except Exception:
+                        pass
                     return (
                         f"🌙 Late-Night Guard: It is {now.strftime('%I:%M %p')}. "
                         "Executive prefrontal cortex function is compromised past 1:30 AM. "
@@ -140,6 +153,7 @@ class ErgonomicsTracker:
         self._was_idle = False
         self._streak_seconds = 0.0
         self._focus_seconds_today = 0.0
+        self._last_focus_xp_streak = 0
         self._today = self._last_update_time.date()
         # update() is called from both the Qt poll timer and the Telegram watcher thread
         self._lock = threading.Lock()
@@ -177,9 +191,19 @@ class ErgonomicsTracker:
                     breaks_count=self.breaks_count,
                     db_path=self.db_path,
                 )
+                try:
+                    from companion.game.engine import get_game_engine
+                    game = get_game_engine(self.db_path)
+                    game.advance_quest("quest_breaks", 1)
+                    game.adjust_energy(15, "Break taken")
+                    game.adjust_hp(15, "Postural rest")
+                    game.add_xp(25, "Took healthy break 🧘")
+                except Exception:
+                    pass
             self._was_idle = True
             self._streak_seconds = 0.0
             self.focus_streak_mins = 0
+            self._last_focus_xp_streak = 0
             self._last_eye_alert_streak = 0
             self._last_posture_alert_streak = 0
             return alerts
@@ -191,6 +215,19 @@ class ErgonomicsTracker:
         self._focus_seconds_today += elapsed_seconds
         self.focus_streak_mins = int(self._streak_seconds // 60)
         self.total_focus_mins_today = int(self._focus_seconds_today // 60)
+
+        # Award focus XP and advance quest every 15m of continuous work
+        if self.focus_streak_mins >= 15 and (self.focus_streak_mins - self._last_focus_xp_streak) >= 15:
+            self._last_focus_xp_streak = self.focus_streak_mins
+            try:
+                from companion.game.engine import get_game_engine
+                game = get_game_engine(self.db_path)
+                game.advance_quest("quest_focus", 15)
+                game.add_xp(15, f"{self.focus_streak_mins}m Deep focus streak ⚡")
+                if self.focus_streak_mins >= 60:
+                    game.unlock_achievement("hyperfocus")
+            except Exception:
+                pass
 
         # 1. 20-20-20 Eye Strain Alert (every 20 mins of focus)
         if self.focus_streak_mins >= 20 and (self.focus_streak_mins - self._last_eye_alert_streak) >= 20:
@@ -224,6 +261,16 @@ class ErgonomicsTracker:
             breaks_count=self.breaks_count,
             db_path=self.db_path,
         )
+        try:
+            from companion.game.engine import get_game_engine
+            game = get_game_engine(self.db_path)
+            game.advance_quest("quest_water", glasses)
+            game.adjust_hp(15 * glasses, "Hydration")
+            game.add_xp(20 * glasses, f"Drank {glasses} glass of water 💧")
+            if self.water_count >= 5:
+                game.unlock_achievement("hydro_homie")
+        except Exception:
+            pass
 
 
 class FrustrationDetector:

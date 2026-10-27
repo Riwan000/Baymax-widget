@@ -9,3 +9,4 @@ history.csv
 config.json
 status/
 companion/outputs/
+companion/data/*.json

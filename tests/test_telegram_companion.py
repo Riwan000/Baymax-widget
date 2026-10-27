@@ -50,7 +50,8 @@ def test_session_watcher_permission_alert():
             shell_pid=5432,
         )
 
-        with patch("status_store.get_sessions", return_value=[dummy_session]):
+        with patch("status_store.get_sessions", return_value=[dummy_session]), \
+             patch("companion.health.sensor.health_manager.update", return_value=[]):
             await watcher.poll_once()
 
         assert bot.send_message.called
@@ -83,7 +84,8 @@ def test_session_watcher_completed_alert():
             turn_started_at=100.0,
         )
 
-        with patch("status_store.get_sessions", return_value=[dummy_session]):
+        with patch("status_store.get_sessions", return_value=[dummy_session]), \
+             patch("companion.health.sensor.health_manager.update", return_value=[]):
             await watcher.poll_once()
 
         assert bot.send_message.called

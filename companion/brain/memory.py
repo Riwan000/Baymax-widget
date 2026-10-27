@@ -86,6 +86,48 @@ def init_db(db_path=DB_PATH):
         confidence REAL DEFAULT 1.0,
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
     );
+
+    CREATE TABLE IF NOT EXISTS game_save (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        level INTEGER DEFAULT 1,
+        current_xp INTEGER DEFAULT 0,
+        total_xp INTEGER DEFAULT 0,
+        baymax_hp INTEGER DEFAULT 100,
+        baymax_energy INTEGER DEFAULT 100,
+        streak_days INTEGER DEFAULT 1,
+        last_active_date TEXT,
+        title TEXT DEFAULT 'Junior Intern 🐣',
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE TABLE IF NOT EXISTS game_achievements (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        description TEXT NOT NULL,
+        icon TEXT NOT NULL,
+        unlocked_at TIMESTAMP,
+        is_unlocked INTEGER DEFAULT 0
+    );
+
+    CREATE TABLE IF NOT EXISTS daily_quests (
+        date TEXT NOT NULL,
+        quest_id TEXT NOT NULL,
+        title TEXT NOT NULL,
+        description TEXT NOT NULL,
+        target INTEGER NOT NULL,
+        progress INTEGER DEFAULT 0,
+        completed INTEGER DEFAULT 0,
+        xp_reward INTEGER NOT NULL,
+        PRIMARY KEY (date, quest_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS game_activity_log (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        timestamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        event_type TEXT NOT NULL,
+        description TEXT NOT NULL,
+        xp_gained INTEGER DEFAULT 0
+    );
     """)
 
     conn.commit()

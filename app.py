@@ -7,10 +7,12 @@ import winsound
 
 from PySide6.QtCore import QLockFile, QProcess, Qt, QTimer
 from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPixmap
+from PySide6.QtNetwork import QLocalServer
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
 import status_store
 from ui.avatar_window import AvatarWindow
+from ui.game_window import GameWindow, SINGLE_INSTANCE_SERVER_NAME
 from ui.main_window import MainWindow
 from ui.permission_popup import PermissionPopup
 
@@ -145,6 +147,26 @@ def main():
     window.set_anchor_avatar(avatar)
     avatar.show()
 
+    game_window = GameWindow()
+
+    # Single-instance IPC server for Desktop shortcut
+    ipc_server = QLocalServer()
+    ipc_server.removeServer(SINGLE_INSTANCE_SERVER_NAME)
+    ipc_server.listen(SINGLE_INSTANCE_SERVER_NAME)
+
+    def handle_ipc_connection():
+        client_sock = ipc_server.nextPendingConnection()
+        if client_sock:
+            client_sock.waitForReadyRead(100)
+            game_window.showNormal()
+            game_window.raise_()
+            game_window.activateWindow()
+            avatar.set_paused(True)
+            avatar.set_bubble_visible(False)
+            client_sock.disconnectFromServer()
+
+    ipc_server.newConnection.connect(handle_ipc_connection)
+
     icon_ok = make_tray_icon(TRAY_COLOR_OK)
     icon_permission = make_tray_icon(TRAY_COLOR_PERMISSION)
 
@@ -187,6 +209,15 @@ def main():
             QSystemTrayIcon.Information,
             7000,
         )
+        try:
+            from companion.game.engine import get_game_engine
+            game = get_game_engine()
+            game.advance_quest("quest_ai", 1)
+            game.add_xp(20, f"AI task completed: {session.project}")
+            game.unlock_achievement("first_blood")
+            game.adjust_energy(-2, "Agent turn")
+        except Exception:
+            pass
 
     window.task_completed.connect(show_task_completed)
 
@@ -201,6 +232,11 @@ def main():
             QSystemTrayIcon.Warning,
             10000,
         )
+        try:
+            from companion.game.engine import get_game_engine
+            get_game_engine().unlock_achievement("token_titan")
+        except Exception:
+            pass
 
     window.token_warning.connect(show_token_warning)
 
@@ -231,18 +267,16 @@ def main():
     tray.messageClicked.connect(on_tray_message_clicked)
 
     def on_avatar_clicked():
-        if window.isVisible():
-            window.hide()
+        if game_window.isVisible():
+            game_window.hide()
             avatar.set_paused(False)
             avatar.set_bubble_visible(True)
-            toggle_action.setText("Show")
         else:
-            window.position_above(avatar.x(), avatar.y(), avatar.width())
-            window.show()
-            window.raise_()
+            game_window.showNormal()
+            game_window.raise_()
+            game_window.activateWindow()
             avatar.set_paused(True)
             avatar.set_bubble_visible(False)
-            toggle_action.setText("Hide")
 
     avatar.clicked.connect(on_avatar_clicked)
 
@@ -268,7 +302,18 @@ def main():
 
     menu = QMenu()
 
-    toggle_action = QAction("Show")
+    def open_game_companion():
+        game_window.showNormal()
+        game_window.raise_()
+        game_window.activateWindow()
+        avatar.set_paused(True)
+        avatar.set_bubble_visible(False)
+
+    game_action = QAction("Open Baymax Companion 🎮")
+    game_action.triggered.connect(open_game_companion)
+    menu.addAction(game_action)
+
+    toggle_action = QAction("Show Mini Sessions")
 
     def toggle_visibility():
         if window.isVisible():
