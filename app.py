@@ -161,8 +161,6 @@ def main():
             game_window.showNormal()
             game_window.raise_()
             game_window.activateWindow()
-            avatar.set_paused(True)
-            avatar.set_bubble_visible(False)
             client_sock.disconnectFromServer()
 
     ipc_server.newConnection.connect(handle_ipc_connection)
@@ -267,16 +265,18 @@ def main():
     tray.messageClicked.connect(on_tray_message_clicked)
 
     def on_avatar_clicked():
-        if game_window.isVisible():
-            game_window.hide()
+        if window.isVisible():
+            window.hide()
             avatar.set_paused(False)
             avatar.set_bubble_visible(True)
+            toggle_action.setText("Show")
         else:
-            game_window.showNormal()
-            game_window.raise_()
-            game_window.activateWindow()
+            window.position_above(avatar.x(), avatar.y(), avatar.width())
+            window.show()
+            window.raise_()
             avatar.set_paused(True)
             avatar.set_bubble_visible(False)
+            toggle_action.setText("Hide")
 
     avatar.clicked.connect(on_avatar_clicked)
 
@@ -302,18 +302,7 @@ def main():
 
     menu = QMenu()
 
-    def open_game_companion():
-        game_window.showNormal()
-        game_window.raise_()
-        game_window.activateWindow()
-        avatar.set_paused(True)
-        avatar.set_bubble_visible(False)
-
-    game_action = QAction("Open Baymax Companion 🎮")
-    game_action.triggered.connect(open_game_companion)
-    menu.addAction(game_action)
-
-    toggle_action = QAction("Show Mini Sessions")
+    toggle_action = QAction("Show")
 
     def toggle_visibility():
         if window.isVisible():
@@ -332,6 +321,15 @@ def main():
 
     toggle_action.triggered.connect(toggle_visibility)
     menu.addAction(toggle_action)
+
+    def open_game_companion():
+        game_window.showNormal()
+        game_window.raise_()
+        game_window.activateWindow()
+
+    game_action = QAction("Open Baymax Dashboard 🎮")
+    game_action.triggered.connect(open_game_companion)
+    menu.addAction(game_action)
 
     def open_mission_control():
         dash_script = Path(__file__).resolve().parent / "companion" / "dashboard" / "app_window.py"
@@ -397,6 +395,17 @@ def main():
     water_action.triggered.connect(log_water_tray)
     menu.addAction(water_action)
 
+    def open_openrouter_portal():
+        import os
+        try:
+            os.startfile("https://openrouter.ai/credits")
+        except Exception:
+            pass
+
+    openrouter_action = QAction("OpenRouter Credits: ... 🪙")
+    openrouter_action.triggered.connect(open_openrouter_portal)
+    menu.addAction(openrouter_action)
+
     menu.addSeparator()
 
     quit_action = QAction("Quit")
@@ -431,6 +440,17 @@ def main():
             health_alerts = health_manager.update()
             for alert in health_alerts:
                 tray.showMessage("Baymax Health Alert", alert, QSystemTrayIcon.Warning, 9000)
+        except Exception:
+            pass
+
+        # Update OpenRouter credits in tray menu
+        try:
+            import openrouter_credits
+            cr = openrouter_credits.get_credits()
+            if cr.get("status") == "ok":
+                openrouter_action.setText(f"OpenRouter: {cr.get('formatted')} 🪙")
+            elif cr.get("status") == "no_key":
+                openrouter_action.setText("OpenRouter: No Key 🪙")
         except Exception:
             pass
 
