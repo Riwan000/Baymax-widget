@@ -32,6 +32,9 @@ class SessionWatcher:
         for s in sessions:
             # 1. Permission alerts
             if s.status == "permission":
+                # One card per prompt: the Claude Code hook keeps updatedAt
+                # unchanged when its remote-answer window closes (same prompt,
+                # now terminal-only), so that transition doesn't re-alert.
                 perm_key = f"{s.session_id}:{s.updated_at}"
                 if perm_key not in self._seen_permissions:
                     self._seen_permissions.add(perm_key)
@@ -72,26 +75,37 @@ class SessionWatcher:
         if len(alert_text) > 800:
             alert_text = alert_text[:797] + "…"
 
+        # No hook is waiting on a response file for this prompt (old hook
+        # install, widget down when it fired, or the remote-answer window ran
+        # out): Approve/Deny could not work, and typing into the PC's
+        # terminal on the user's behalf was removed because it can land in
+        # the wrong tab or window. Say so instead of offering dead buttons.
+        answerable = permission_delivery.is_remotely_answerable(session)
+        footer = (
+            "Tap an option below to approve from your phone:"
+            if answerable
+            else "⌨️ This one has to be answered in the terminal on your PC."
+        )
         msg = (
             f"⚡ *Baymax Alert: Approval Required*\n\n"
             f"📁 *Project:* `{session.project}` ({tool_name})\n"
             f"⚙️ *Action:*\n`{alert_text}`\n\n"
-            f"Tap an option below to approve from your phone:"
+            f"{footer}"
         )
 
         # Buttons name the specific pending prompt, not a pid: bot.py resolves
         # the fingerprint against live state and permission_delivery maps
         # allow/deny onto whatever tokens this prompt actually accepts.
         fingerprint = permission_delivery.prompt_fingerprint(session)
-        buttons = [
-            [
+        buttons = []
+        if answerable:
+            buttons.append([
                 InlineKeyboardButton("✅ Approve", callback_data=f"perm:allow:{fingerprint}"),
                 InlineKeyboardButton("❌ Deny", callback_data=f"perm:deny:{fingerprint}"),
-            ],
-            [
-                InlineKeyboardButton("🔍 Explain Action", callback_data=f"perm:explain:{fingerprint}"),
-            ],
-        ]
+            ])
+        buttons.append([
+            InlineKeyboardButton("🔍 Explain Action", callback_data=f"perm:explain:{fingerprint}"),
+        ])
         keyboard = InlineKeyboardMarkup(buttons)
 
         try:

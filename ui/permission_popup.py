@@ -8,14 +8,20 @@ Each card displays:
   - One button per parsed choice token (Allow / Deny / Always / Skip / …)
 
 Clicking a button hands the raw choice token to permission_delivery (via
-ui/permission_relay, off the GUI thread): Claude Code sessions get the answer
-typed into their terminal by send_permission.ps1; Antigravity sessions get a
-nonce-bound response file the polling hook reads. If delivery fails (terminal
-not found, focus refused), the card says so and re-enables its buttons.
+ui/permission_relay, off the GUI thread), which writes a nonce-bound response
+file the session's waiting hook reads - for Claude Code and Antigravity
+alike. If delivery fails (the hook stopped waiting, a write error), the card
+says so and re-enables its buttons.
+
+A Claude Code prompt with no request id (old hook install, widget not
+running when it fired, or the hook's wait ran out) has no hook listening, so
+its card shows "answer in the terminal" and a focus-only button instead: the
+answer is never typed into a window on the user's behalf.
 
 The popup auto-refreshes every second and removes resolved cards (sessions
-that are no longer in 'permission' state). It closes automatically when all
-sessions are resolved.
+that are no longer in 'permission' state). A card whose prompt changed under
+it (e.g. remote buttons -> terminal only) is rebuilt. It closes
+automatically when all sessions are resolved.
 """
 
 from PySide6.QtCore import QPoint, Qt, QTimer
@@ -32,16 +38,15 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+import permission_delivery
 import status_store
 from ui.permission_relay import deliver_in_background
 
 FAILURE_MESSAGES = {
-    "FOCUS_DENIED": "Couldn't focus the terminal - answer there or retry.",
-    "NOT_FOUND": "Terminal window not found - answer there.",
-    # Windows Terminal with several Claude tabs: typing could hit the wrong
-    # tab, so the window was only brought forward.
-    "AMBIGUOUS_WINDOW": "Several sessions share that terminal window - it's focused, answer there.",
+    permission_delivery.STATUS_EXPIRED: "Claude Code stopped waiting - answer in the terminal.",
+    permission_delivery.STATUS_TERMINAL_ONLY: "This one can only be answered in the terminal.",
 }
+TERMINAL_ONLY_TEXT = "Answer this one in the terminal."
 
 # Friendly labels for well-known choice tokens
 CHOICE_LABELS = {
@@ -81,6 +86,7 @@ class PermissionCard(QFrame):
     def __init__(self, session, parent=None):
         super().__init__(parent)
         self.session = session
+        self.fingerprint = permission_delivery.prompt_fingerprint(session)
         self._resolved = False
 
         self.setObjectName("permCard")
@@ -141,11 +147,57 @@ class PermissionCard(QFrame):
             layout.addWidget(msg)
 
         # --- Button row ---
-        choices = session.alert_choices or ["y", "n"]
         btn_row = QHBoxLayout()
         btn_row.setSpacing(6)
         btn_row.setAlignment(Qt.AlignLeft)
 
+        self._error_label = QLabel("")
+        self._error_label.setWordWrap(True)
+        self._error_label.setFont(QFont("Segoe UI", 8))
+        self._error_label.setStyleSheet("color: #fbbf24;")
+        self._error_label.hide()
+
+        if permission_delivery.is_remotely_answerable(session):
+            self._add_choice_buttons(btn_row, session.alert_choices or ["y", "n"])
+        else:
+            self._add_terminal_only_row(btn_row)
+
+        layout.addLayout(btn_row)
+        self._buttons = self.findChildren(QPushButton)
+        layout.addWidget(self._error_label)
+
+    def _add_terminal_only_row(self, btn_row):
+        notice = QLabel(TERMINAL_ONLY_TEXT)
+        notice.setFont(QFont("Segoe UI", 9))
+        notice.setStyleSheet("color: #fbbf24;")
+        btn_row.addWidget(notice)
+        btn_row.addStretch()
+        focus_btn = QPushButton("Focus terminal")
+        focus_btn.setFont(QFont("Segoe UI", 9, QFont.Bold))
+        focus_btn.setCursor(Qt.PointingHandCursor)
+        focus_btn.setStyleSheet("""
+            QPushButton {
+                background: rgba(148, 163, 184, 15);
+                color: #cbd5e1;
+                border: 1px solid #64748b;
+                border-radius: 6px;
+                padding: 4px 14px;
+            }
+            QPushButton:hover { background: rgba(148, 163, 184, 40); color: #ffffff; }
+        """)
+        focus_btn.clicked.connect(self._on_focus)
+        btn_row.addWidget(focus_btn)
+        self._focus_btn = focus_btn
+
+    def _on_focus(self):
+        # Focus only - starting PowerShell is non-blocking, so this is fine
+        # on the GUI thread.
+        if not permission_delivery.focus_terminal(self.session):
+            self._error_label.setText("Couldn't find this session's terminal window.")
+            self._error_label.show()
+            self.adjustSize()
+
+    def _add_choice_buttons(self, btn_row, choices):
         for token in choices:
             label = _choice_label(token)
             color = _choice_color(token)
@@ -194,16 +246,6 @@ class PermissionCard(QFrame):
             btn.clicked.connect(lambda checked=False, t=token: self._on_choice(t))
             btn_row.addWidget(btn)
             setattr(self, f"_btn_{token}", btn)
-
-        layout.addLayout(btn_row)
-        self._buttons = self.findChildren(QPushButton)
-
-        self._error_label = QLabel("")
-        self._error_label.setWordWrap(True)
-        self._error_label.setFont(QFont("Segoe UI", 8))
-        self._error_label.setStyleSheet("color: #fbbf24;")
-        self._error_label.hide()
-        layout.addWidget(self._error_label)
 
     def _on_choice(self, token):
         if self._resolved:
@@ -318,15 +360,26 @@ class PermissionPopup(QWidget):
         self._build_cards(sessions)
 
     def _auto_refresh(self):
-        """Remove cards for sessions that are no longer in permission state."""
+        """Remove cards for sessions that are no longer in permission state,
+        and rebuild cards whose prompt changed under them."""
         current = status_store.get_sessions()
-        perm_ids = {s.session_id for s in current if s.display_status == "permission"}
+        pending = {s.session_id: s for s in current if s.display_status == "permission"}
 
-        to_remove = [sid for sid in list(self._cards) if sid not in perm_ids]
+        # A card is stale when its session resolved OR its prompt changed -
+        # typically the Claude Code hook's wait ran out, so the remote buttons
+        # on the card can no longer work and it must turn terminal-only.
+        changed = [
+            sid for sid, card in self._cards.items()
+            if sid in pending
+            and permission_delivery.prompt_fingerprint(pending[sid]) != card.fingerprint
+        ]
+        to_remove = [sid for sid in list(self._cards) if sid not in pending] + changed
         for sid in to_remove:
             card = self._cards.pop(sid)
             self._cards_layout.removeWidget(card)
             card.deleteLater()
+        if changed:
+            self._build_cards([pending[sid] for sid in changed])
 
         if not self._cards:
             self.close()

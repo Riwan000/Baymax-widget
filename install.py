@@ -34,8 +34,20 @@ CLAUDE_HOOK_EVENTS = {
     "PreToolUse": "tool-start",
     "Notification": "notification",
     "PostToolUse": "tool-complete",
+    "PermissionRequest": "permission-request",
     "Stop": "stop",
     "SessionEnd": "session-end",
+}
+
+# Every status hook is fire-and-forget (async, 5s). PermissionRequest can't
+# be: its stdout IS the approve/deny decision, so it runs synchronously, and
+# its timeout must exceed the hook's own longest wait
+# (widget_status.MAX_PERMISSION_WAIT_SECONDS = 110s) - if Claude Code killed
+# it first, the hook's cleanup would never run.
+PERMISSION_HOOK_TIMEOUT_SECONDS = 120
+DEFAULT_HOOK_OPTIONS = {"timeout": 5, "async": True}
+CLAUDE_HOOK_OPTIONS = {
+    "PermissionRequest": {"timeout": PERMISSION_HOOK_TIMEOUT_SECONDS, "async": False},
 }
 
 # Google Antigravity configuration
@@ -54,31 +66,46 @@ def build_claude_command(event_arg, python_exe=sys.executable):
     return f'"{python_exe}" "{CLAUDE_HOOK_SCRIPT}" {event_arg}'
 
 
+def _apply_strict_options(hook, options):
+    """Forces the options an event can't work without (PermissionRequest must
+    be synchronous with a long timeout). Returns True if anything changed.
+    "async": False is written by removing the key - absent means sync."""
+    changed = False
+    if hook.get("timeout") != options["timeout"]:
+        hook["timeout"] = options["timeout"]
+        changed = True
+    if options["async"]:
+        if hook.get("async") is not True:
+            hook["async"] = True
+            changed = True
+    elif "async" in hook:
+        del hook["async"]
+        changed = True
+    return changed
+
+
 def ensure_claude_hook(hooks_config, event, event_arg, python_exe=sys.executable):
     blocks = hooks_config.setdefault(event, [])
     command = build_claude_command(event_arg, python_exe)
+    # Only events listed in CLAUDE_HOOK_OPTIONS get their options enforced on
+    # re-runs; the others keep whatever timeout a user may have tuned, as
+    # before.
+    strict = CLAUDE_HOOK_OPTIONS.get(event)
+    options = strict or DEFAULT_HOOK_OPTIONS
 
     for block in blocks:
         for hook in block.get("hooks", []):
             if "widget_status.py" in hook.get("command", ""):
-                if hook["command"] == command:
-                    return "unchanged"
+                changed = hook["command"] != command
                 hook["command"] = command
-                return "updated"
+                if strict is not None and _apply_strict_options(hook, strict):
+                    changed = True
+                return "updated" if changed else "unchanged"
 
-    blocks.append(
-        {
-            "matcher": "*",
-            "hooks": [
-                {
-                    "type": "command",
-                    "command": command,
-                    "timeout": 5,
-                    "async": True,
-                }
-            ],
-        }
-    )
+    entry = {"type": "command", "command": command, "timeout": options["timeout"]}
+    if options["async"]:
+        entry["async"] = True
+    blocks.append({"matcher": "*", "hooks": [entry]})
     return "added"
 
 

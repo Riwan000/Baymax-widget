@@ -24,7 +24,8 @@ Endpoints:
     POST /api/health/water              log one glass of water
     POST /api/health/fatigue            {"score": 1-10}
     GET  /api/sessions                  live Antigravity / Claude Code sessions
-    POST /api/sessions/{id}/permission  {"decision": "allow" | "deny"}
+    POST /api/sessions/{id}/permission  {"decision": "allow" | "deny", "prompt_id": str}
+    POST /api/sessions/{id}/focus       bring the session's terminal forward (no typing)
     GET  /api/memory                    developer DNA, profile, learned facts
     POST /api/memory/facts              {"category": str, "fact": str}
     DELETE /api/memory/facts/{id}
@@ -111,6 +112,9 @@ def session_to_dict(s):
         "current_tool_detail": s.current_tool_detail,
         "alert": s.alert_full or s.alert,
         "prompt_id": permission_delivery.prompt_fingerprint(s) if s.status == "permission" else "",
+        # False for a Claude Code prompt no hook is waiting on: the page shows
+        # "answer in the terminal" + focus instead of approve/deny.
+        "can_approve": permission_delivery.is_remotely_answerable(s),
         "model": status_store.short_model_label(s.model) if s.model else "",
         "context_tokens": s.context_tokens,
         "context_label": status_store.format_tokens(s.context_tokens) if s.context_tokens else "",
@@ -343,12 +347,29 @@ def create_app(port=None, token=None):
         current = permission_delivery.prompt_fingerprint(session)
         if not body.prompt_id or not hmac.compare_digest(body.prompt_id.encode("utf-8"), current.encode("utf-8")):
             raise HTTPException(409, "this prompt is no longer pending - refresh and review the new one")
-        # deliver() can block for seconds on the SendKeys path; keep it off
-        # the event loop so the SSE stream and other requests stay live.
+        if not permission_delivery.is_remotely_answerable(session):
+            raise HTTPException(409, "this prompt can only be answered in the terminal")
+        # deliver() waits up to ~2s for the hook to pick the answer up; keep
+        # it off the event loop so the SSE stream and other requests stay live.
         result = await asyncio.to_thread(permission_delivery.deliver, session, decision)
         if not result.ok:
-            raise HTTPException(502, f"could not deliver decision: {result.status}: {result.detail}")
+            code = 409 if result.status in (
+                permission_delivery.STATUS_EXPIRED, permission_delivery.STATUS_TERMINAL_ONLY
+            ) else 502
+            raise HTTPException(code, f"could not deliver decision: {result.status}: {result.detail}")
         return {"ok": True, "decision": decision}
+
+    @app.post("/api/sessions/{session_id}/focus")
+    def focus(session_id: str):
+        # Brings the session's terminal forward and nothing else - the
+        # fallback for prompts that must be answered there. Same token and
+        # Origin guard as every other POST.
+        session = next((s for s in status_store.get_sessions() if s.session_id == session_id), None)
+        if session is None:
+            raise HTTPException(404, "session not found")
+        if not permission_delivery.focus_terminal(session):
+            raise HTTPException(502, "could not start the focus helper for this session")
+        return {"ok": True}
 
     @app.get("/api/memory")
     def memory_view():

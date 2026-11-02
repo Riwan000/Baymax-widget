@@ -1,6 +1,10 @@
 """Tests for the Claude Code hook script (hooks/widget_status.py)."""
 
+import io
 import json
+import os
+import threading
+import time
 
 import pytest
 
@@ -644,4 +648,432 @@ class TestHandleNotificationChoices:
         assert record["status"] == "running"
         assert record["alertFull"] == ""
         assert record["alertChoices"] == []
+
+
+class TestPermissionRequest:
+    """The PermissionRequest hook: remote approve/deny through a response
+    file. Every path that isn't an exact, matching answer must return None
+    (no decision), which makes Claude Code show its own terminal prompt."""
+
+    BASH = {"tool_name": "Bash", "tool_input": {"command": "rm -rf build", "description": "Clean"}}
+    ALLOW_RULE = {
+        "type": "addRules",
+        "rules": [{"toolName": "Bash", "ruleContent": "rm -rf build"}],
+        "behavior": "allow",
+        "destination": "localSettings",
+    }
+
+    @pytest.fixture(autouse=True)
+    def fast_hook(self, status_dir, monkeypatch):
+        monkeypatch.setattr(ws, "PERMISSION_POLL_INTERVAL", 0.005)
+        monkeypatch.setattr(ws, "PERMISSION_RECHECK_EVERY_POLLS", 2)
+        monkeypatch.setattr(ws, "widget_is_running", lambda: True)
+        monkeypatch.setattr(ws, "spawn_widget", lambda: None)
+        monkeypatch.setenv(ws.PERMISSION_WAIT_ENV, "3")
+
+    def read_record(self, status_dir, session_id="p1"):
+        return json.loads((status_dir / f"{session_id}.json").read_text(encoding="utf-8"))
+
+    def answer_when_waiting(self, status_dir, payload_for, session_id="p1", file_id=None, before_answer=None):
+        """Plays the widget: waits for the hook's request id to appear in the
+        record, runs before_answer() (to simulate events landing mid-wait),
+        then writes a response file built by payload_for(request_id)."""
+        seen = {}
+
+        def _run():
+            deadline = time.time() + 5
+            while time.time() < deadline:
+                try:
+                    current = self.read_record(status_dir, session_id)
+                except (OSError, ValueError):
+                    current = None
+                request_id = current.get("permRequestId") if isinstance(current, dict) else None
+                if request_id:
+                    seen["id"] = request_id
+                    seen["waiting"] = self.read_record(status_dir, session_id)
+                    if before_answer is not None:
+                        before_answer()
+                        seen["after_events"] = self.read_record(status_dir, session_id)
+                    body = payload_for(request_id)
+                    text = body if isinstance(body, str) else json.dumps(body)
+                    name = f"_perm_response_{session_id}_{file_id or request_id}.json"
+                    (status_dir / name).write_text(text, encoding="utf-8")
+                    return
+                time.sleep(0.005)
+
+        thread = threading.Thread(target=_run, daemon=True)
+        thread.start()
+        return thread, seen
+
+    def run_hook(self, payload=None, session_id="p1"):
+        return ws.handle_permission_request(session_id, "C:/x/proj", payload or dict(self.BASH), 42)
+
+    def test_allow_emits_documented_output_and_cleans_up(self, status_dir):
+        thread, seen = self.answer_when_waiting(
+            status_dir, lambda rid: {"decision": "allow", "requestId": rid}
+        )
+        output = self.run_hook()
+        thread.join(5)
+
+        assert output == {
+            "hookSpecificOutput": {
+                "hookEventName": "PermissionRequest",
+                "decision": {"behavior": "allow"},
+            }
+        }
+        record = self.read_record(status_dir)
+        assert record["status"] == "running"
+        assert record["alert"] == "" and record["alertChoices"] == []
+        assert "permRequestId" not in record and "alertSource" not in record
+        assert not list(status_dir.glob("_perm_response_*"))
+        assert len(seen["id"]) == 32
+
+    def test_record_shows_full_command_and_choices_while_waiting(self, status_dir):
+        thread, seen = self.answer_when_waiting(status_dir, lambda rid: {"decision": "deny", "requestId": rid})
+        self.run_hook()
+        thread.join(5)
+        waiting = seen["waiting"]
+        assert waiting["status"] == "permission"
+        assert waiting["alertChoices"] == ["allow", "deny"]
+        assert "rm -rf build" in waiting["alertFull"]  # never shortened like the tool line
+        assert waiting["alertSource"] == ws.ALERT_SOURCE_PERMISSION_REQUEST
+
+    def test_deny_emits_deny_with_message(self, status_dir):
+        thread, _ = self.answer_when_waiting(status_dir, lambda rid: {"decision": "deny", "requestId": rid})
+        output = self.run_hook()
+        thread.join(5)
+        decision = output["hookSpecificOutput"]["decision"]
+        assert decision == {"behavior": "deny", "message": ws.PERMISSION_DENY_MESSAGE}
+        assert self.read_record(status_dir)["status"] == "running"
+
+    def test_always_echoes_only_safe_suggestions(self, status_dir):
+        payload = dict(self.BASH)
+        payload["permission_suggestions"] = [
+            self.ALLOW_RULE,
+            {"type": "setMode", "mode": "bypassPermissions", "destination": "session"},
+            {"type": "addRules", "rules": [{"toolName": "Bash"}], "behavior": "deny", "destination": "session"},
+        ]
+        thread, seen = self.answer_when_waiting(status_dir, lambda rid: {"decision": "always", "requestId": rid})
+        output = self.run_hook(payload)
+        thread.join(5)
+        assert seen["waiting"]["alertChoices"] == ["allow", "always", "deny"]
+        decision = output["hookSpecificOutput"]["decision"]
+        assert decision == {"behavior": "allow", "updatedPermissions": [self.ALLOW_RULE]}
+
+    def test_always_is_ignored_when_no_grant_was_offered(self, status_dir, monkeypatch):
+        monkeypatch.setenv(ws.PERMISSION_WAIT_ENV, "0.3")
+        thread, _ = self.answer_when_waiting(status_dir, lambda rid: {"decision": "always", "requestId": rid})
+        assert self.run_hook() is None
+        thread.join(5)
+
+    def test_timeout_gives_no_decision_and_hands_over_to_terminal(self, status_dir, monkeypatch):
+        monkeypatch.setenv(ws.PERMISSION_WAIT_ENV, "0.2")
+        assert self.run_hook() is None
+        record = self.read_record(status_dir)
+        # The terminal prompt is now what's waiting: still shown, but with no
+        # request id, so no surface offers buttons that can't work.
+        assert record["status"] == "permission"
+        assert "permRequestId" not in record and record["alertChoices"] == []
+        assert "rm -rf build" in record["alertFull"]
+
+    def test_widget_not_running_returns_immediately(self, status_dir, monkeypatch):
+        monkeypatch.setattr(ws, "widget_is_running", lambda: False)
+        monkeypatch.setenv(ws.PERMISSION_WAIT_ENV, "30")
+        started = time.monotonic()
+        assert self.run_hook() is None
+        assert time.monotonic() - started < 1.0
+        record = self.read_record(status_dir)
+        assert record["status"] == "permission"
+        assert "permRequestId" not in record
+
+    def test_zero_wait_disables_remote_answers(self, status_dir, monkeypatch):
+        monkeypatch.setenv(ws.PERMISSION_WAIT_ENV, "0")
+        assert self.run_hook() is None
+        assert "permRequestId" not in self.read_record(status_dir)
+
+    @pytest.mark.parametrize("payload_for", [
+        lambda rid: {"decision": "allow", "requestId": "0" * 32},   # someone else's answer
+        lambda rid: {"decision": "allow"},                           # no id at all
+        lambda rid: {"decision": "ALLOW", "requestId": rid},         # not exact
+        lambda rid: {"decision": "yes", "requestId": rid},
+        lambda rid: ["allow", rid],
+        lambda rid: "{not json",
+    ])
+    def test_mismatched_or_malformed_answers_are_ignored(self, status_dir, monkeypatch, payload_for):
+        monkeypatch.setenv(ws.PERMISSION_WAIT_ENV, "0.3")
+        thread, _ = self.answer_when_waiting(status_dir, payload_for)
+        assert self.run_hook() is None
+        thread.join(5)
+        assert not list(status_dir.glob("_perm_response_*"))  # consumed, not left behind
+
+    def test_answer_in_another_requests_file_is_ignored(self, status_dir, monkeypatch):
+        monkeypatch.setenv(ws.PERMISSION_WAIT_ENV, "0.3")
+        other = "f" * 32
+        thread, _ = self.answer_when_waiting(
+            status_dir, lambda rid: {"decision": "allow", "requestId": other}, file_id=other
+        )
+        assert self.run_hook() is None
+        thread.join(5)
+
+    def test_error_mid_wait_gives_no_decision(self, status_dir, monkeypatch):
+        def _boom(session_id, request_id):
+            raise OSError("disk went away")
+
+        monkeypatch.setattr(ws, "claim_permission_response", _boom)
+        assert self.run_hook() is None
+        assert "permRequestId" not in self.read_record(status_dir)
+
+    def test_widget_exit_mid_wait_stops_waiting(self, status_dir, monkeypatch):
+        calls = iter([True, False])  # running at the start, gone at the first recheck
+        monkeypatch.setattr(ws, "widget_is_running", lambda: next(calls, False))
+        monkeypatch.setenv(ws.PERMISSION_WAIT_ENV, "30")
+        started = time.monotonic()
+        assert self.run_hook() is None
+        assert time.monotonic() - started < 2.0
+
+    def test_stop_landing_mid_wait_is_not_resurrected(self, status_dir):
+        # An out-of-order Stop moves the record on; nothing can answer this
+        # request any more, and the hook's cleanup must not write over it.
+        thread, _ = self.answer_when_waiting(
+            status_dir,
+            lambda rid: {"decision": "bogus", "requestId": rid},
+            before_answer=lambda: ws.handle_stop("p1", "C:/x/proj", {}, 42),
+        )
+        assert self.run_hook() is None
+        thread.join(5)
+        assert self.read_record(status_dir)["status"] == "finished"
+
+    def test_late_async_events_do_not_hide_the_waiting_prompt(self, status_dir):
+        def _late_events():
+            ws.handle_tool_start("p1", "C:/x/proj", dict(self.BASH), 42)
+            ws.handle_tool_complete(
+                "p1", "C:/x/proj", {"tool_name": "Read", "tool_input": {"file_path": "a.py"}}, 42
+            )
+            ws.handle_notification(
+                "p1", "C:/x/proj", {"message": "Claude needs your permission to use Bash"}, 42
+            )
+
+        thread, seen = self.answer_when_waiting(
+            status_dir, lambda rid: {"decision": "allow", "requestId": rid}, before_answer=_late_events
+        )
+        output = self.run_hook()
+        thread.join(5)
+
+        before, after = seen["waiting"], seen["after_events"]
+        assert after["status"] == "permission"
+        assert after["permRequestId"] == before["permRequestId"]
+        assert after["alertFull"] == before["alertFull"]   # no vaguer re-alert
+        assert after["updatedAt"] == before["updatedAt"]   # no duplicate Telegram card
+        assert output["hookSpecificOutput"]["decision"]["behavior"] == "allow"
+
+    def test_own_tool_completion_clears_a_pending_request(self, status_dir):
+        # If the hook was killed (answered in the terminal) its cleanup never
+        # ran; the tool actually running is proof the prompt was answered.
+        ws.atomic_write(ws.status_path("p1"), {
+            "sessionId": "p1", "status": "permission", "updatedAt": 1.0,
+            "permRequestId": "a" * 32, "permExpiresAt": 9e18,
+            "permToolKey": ws.permission_tool_key("Bash", self.BASH["tool_input"]),
+            "alertSource": ws.ALERT_SOURCE_PERMISSION_REQUEST, "alert": "x",
+        })
+        ws.handle_tool_complete("p1", "C:/x/proj", dict(self.BASH), 42)
+        record = self.read_record(status_dir)
+        assert record["status"] == "running"
+        assert "permRequestId" not in record
+
+    def test_expired_request_no_longer_blocks_tool_start(self, status_dir):
+        ws.atomic_write(ws.status_path("p1"), {
+            "sessionId": "p1", "status": "permission", "updatedAt": 1.0,
+            "permRequestId": "a" * 32, "permExpiresAt": 1.0,
+        })
+        ws.handle_tool_start("p1", "C:/x/proj", dict(self.BASH), 42)
+        record = self.read_record(status_dir)
+        assert record["status"] == "running"
+        assert "permRequestId" not in record
+
+    def test_stop_landing_during_cleanup_write_is_not_overwritten(self, status_dir, monkeypatch):
+        # Stop lands after the cleanup read the record but before it replaced
+        # it: the re-check must see "finished" and drop the stale update.
+        real_tmp = ws._write_pending_tmp
+        fired = []
+
+        def _tmp_then_stop(path, record):
+            tmp = real_tmp(path, record)
+            if not fired:
+                fired.append(True)
+                ws.handle_stop("p1", "C:/x/proj", {}, 42)
+            return tmp
+
+        monkeypatch.setattr(ws, "_write_pending_tmp", _tmp_then_stop)
+        thread, _ = self.answer_when_waiting(status_dir, lambda rid: {"decision": "allow", "requestId": rid})
+        output = self.run_hook()
+        thread.join(5)
+        assert fired
+        assert output["hookSpecificOutput"]["decision"]["behavior"] == "allow"
+        assert self.read_record(status_dir)["status"] == "finished"
+        assert not [p for p in status_dir.iterdir() if ".tmp" in p.name]
+
+    def test_timeout_keeps_updated_at_so_telegram_does_not_realert(self, status_dir, monkeypatch):
+        import asyncio
+        from unittest.mock import AsyncMock, patch
+
+        import status_store
+        from companion.telegram_bridge.watcher import SessionWatcher
+
+        monkeypatch.setattr(status_store, "STATUS_DIR", status_dir)
+        telegram_bot = AsyncMock()
+        watcher = SessionWatcher(bot=telegram_bot, target_chat_id=1)
+        polls = []
+
+        def _poll():
+            with patch("companion.health.sensor.health_manager.update", return_value=[]):
+                asyncio.run(watcher.poll_once())
+            polls.append(True)
+
+        monkeypatch.setenv(ws.PERMISSION_WAIT_ENV, "0.3")
+        thread, seen = self.answer_when_waiting(
+            status_dir, lambda rid: {"decision": "bogus", "requestId": rid}, before_answer=_poll
+        )
+        assert self.run_hook() is None
+        thread.join(5)
+        after = self.read_record(status_dir)
+        assert after["updatedAt"] == seen["waiting"]["updatedAt"]
+        _poll()  # same prompt, now terminal-only
+        assert len(polls) == 2
+        assert telegram_bot.send_message.call_count == 1
+
+    @pytest.mark.parametrize("garbage", ["[1, 2]", '"text"', "null", "{broken", b"\xff\xfe\x00"])
+    def test_corrupt_status_file_does_not_disable_remote_approval(self, status_dir, garbage):
+        status_dir.mkdir(parents=True, exist_ok=True)
+        target = status_dir / "p1.json"
+        if isinstance(garbage, bytes):
+            target.write_bytes(garbage)
+        else:
+            target.write_text(garbage, encoding="utf-8")
+        thread, _ = self.answer_when_waiting(status_dir, lambda rid: {"decision": "allow", "requestId": rid})
+        output = self.run_hook()
+        thread.join(5)
+        assert output["hookSpecificOutput"]["decision"] == {"behavior": "allow"}
+
+    def test_notification_after_timeout_does_not_duplicate_alert(self, status_dir, monkeypatch):
+        monkeypatch.setenv(ws.PERMISSION_WAIT_ENV, "0.1")
+        self.run_hook()
+        before = self.read_record(status_dir)
+        ws.handle_notification("p1", "C:/x/proj", {"message": "Claude needs your permission to use Bash"}, 42)
+        assert self.read_record(status_dir) == before
+
+    def test_notification_alone_still_marks_permission(self, status_dir):
+        # Sandbox network prompts (and old installs) only ever send Notification.
+        ws.handle_tool_start("p2", "C:/x/proj", dict(self.BASH), 42)
+        ws.handle_notification("p2", "C:/x/proj", {"message": "Claude needs your permission"}, 42)
+        record = self.read_record(status_dir, "p2")
+        assert record["status"] == "permission"
+        assert "permRequestId" not in record
+
+    def test_main_prints_exactly_the_decision_json(self, status_dir, monkeypatch, capsys):
+        monkeypatch.setattr(ws, "find_stable_ancestor_pid", lambda pid: pid)
+        monkeypatch.setattr(ws.sys, "argv", ["widget_status.py", "permission-request"])
+        stdin = dict(self.BASH, session_id="p1", cwd="C:/x/proj", hook_event_name="PermissionRequest")
+        monkeypatch.setattr(ws.sys, "stdin", io.StringIO(json.dumps(stdin)))
+        thread, _ = self.answer_when_waiting(status_dir, lambda rid: {"decision": "allow", "requestId": rid})
+        ws.main()
+        thread.join(5)
+        out = capsys.readouterr().out
+        assert json.loads(out)["hookSpecificOutput"]["decision"] == {"behavior": "allow"}
+
+    def test_main_prints_nothing_without_a_decision(self, status_dir, monkeypatch, capsys):
+        monkeypatch.setattr(ws, "widget_is_running", lambda: False)
+        monkeypatch.setattr(ws, "find_stable_ancestor_pid", lambda pid: pid)
+        monkeypatch.setattr(ws.sys, "argv", ["widget_status.py", "permission-request"])
+        monkeypatch.setattr(ws.sys, "stdin", io.StringIO(json.dumps(dict(self.BASH, session_id="p1"))))
+        ws.main()
+        assert capsys.readouterr().out == ""
+
+
+class TestSafePermissionSuggestions:
+    RULE = {"toolName": "Bash", "ruleContent": "npm test"}
+
+    def test_rebuilds_entries_from_known_keys_only(self):
+        entries = [
+            {"type": "addRules", "rules": [dict(self.RULE, mode="bypassPermissions")],
+             "behavior": "allow", "destination": "localSettings", "mode": "bypassPermissions", "extra": 1},
+            {"type": "addDirectories", "directories": ["C:/x"], "destination": "session", "behavior": "deny"},
+            {"type": "setMode", "mode": "acceptEdits", "destination": "session", "rules": [self.RULE]},
+        ]
+        assert ws.safe_permission_suggestions(entries) == [
+            {"type": "addRules", "rules": [self.RULE], "behavior": "allow", "destination": "localSettings"},
+            {"type": "addDirectories", "directories": ["C:/x"], "destination": "session"},
+            {"type": "setMode", "mode": "acceptEdits", "destination": "session"},
+        ]
+
+    @pytest.mark.parametrize("destination", ["projectSettings", "userSettings", None, "", ["session"]])
+    def test_only_session_and_local_destinations(self, destination):
+        entry = {"type": "addRules", "rules": [self.RULE], "behavior": "allow"}
+        if destination is not None:
+            entry["destination"] = destination
+        assert ws.safe_permission_suggestions([entry]) == []
+
+    @pytest.mark.parametrize("entry", [
+        {"type": "setMode", "mode": "bypassPermissions", "destination": "session"},
+        {"type": "setMode", "mode": "dontAsk", "destination": "session"},
+        {"type": "addRules", "rules": [{"toolName": "Bash"}], "behavior": "deny", "destination": "session"},
+        {"type": "addRules", "rules": [{"toolName": "Bash"}], "behavior": "ask", "destination": "session"},
+        {"type": "replaceRules", "rules": [], "behavior": "allow", "destination": "session"},
+        {"type": "removeRules", "rules": [{"toolName": "Bash"}], "behavior": "deny", "destination": "session"},
+        {"type": "removeDirectories", "directories": ["C:/x"], "destination": "session"},
+        {"type": "addRules", "rules": [], "behavior": "allow", "destination": "session"},
+        {"type": "addRules", "rules": [{"toolName": 5}], "behavior": "allow", "destination": "session"},
+        {"type": "addRules", "rules": [{"toolName": "Bash", "ruleContent": ["x"]}], "behavior": "allow",
+         "destination": "session"},
+        {"type": "addRules", "rules": "Bash", "behavior": "allow", "destination": "session"},
+        {"type": "addDirectories", "directories": "C:/x", "destination": "session"},
+        {"type": "addDirectories", "directories": ["C:/x", 3], "destination": "session"},
+        "addRules",
+    ])
+    def test_rejects_unsafe_or_malformed_entries(self, entry):
+        assert ws.safe_permission_suggestions([entry]) == []
+
+    def test_whole_tool_rule_without_rule_content_is_kept_as_suggested(self):
+        entry = {"type": "addRules", "rules": [{"toolName": "mcp__x__y"}], "behavior": "allow",
+                 "destination": "session"}
+        assert ws.safe_permission_suggestions([entry]) == [entry]
+
+
+class TestPermissionHelpers:
+    @pytest.mark.parametrize("raw,expected", [
+        (None, ws.DEFAULT_PERMISSION_WAIT_SECONDS),
+        ("", ws.DEFAULT_PERMISSION_WAIT_SECONDS),
+        ("abc", ws.DEFAULT_PERMISSION_WAIT_SECONDS),
+        ("nan", ws.DEFAULT_PERMISSION_WAIT_SECONDS),
+        ("-5", 0.0),
+        ("7.5", 7.5),
+        ("100000", ws.MAX_PERMISSION_WAIT_SECONDS),
+        ("inf", ws.MAX_PERMISSION_WAIT_SECONDS),
+    ])
+    def test_wait_seconds_env_is_parsed_and_clamped(self, monkeypatch, raw, expected):
+        if raw is None:
+            monkeypatch.delenv(ws.PERMISSION_WAIT_ENV, raising=False)
+        else:
+            monkeypatch.setenv(ws.PERMISSION_WAIT_ENV, raw)
+        assert ws.permission_wait_seconds() == expected
+
+    def test_widget_is_running_needs_a_live_python_lock_owner(self, status_dir):
+        status_dir.mkdir(parents=True, exist_ok=True)
+        lock = status_dir / ws.WIDGET_LOCK_NAME
+        assert ws.widget_is_running() is False  # no lock file
+
+        lock.write_text("not-a-pid\npythonw\nHOST\n", encoding="utf-8")
+        assert ws.widget_is_running() is False
+
+        lock.write_text("4294967290\npythonw\nHOST\n", encoding="utf-8")
+        assert ws.widget_is_running() is False  # no such process
+
+        # pytest itself runs under python.exe, so its own pid counts as live.
+        lock.write_text(f"{os.getpid()}\npythonw\nHOST\n", encoding="utf-8")
+        assert ws.widget_is_running() is True
+
+    def test_describe_permission_request_keeps_the_full_command(self):
+        text = ws.describe_permission_request("Bash", {"command": 'cd "C:/a/b" && rm -rf build'})
+        assert 'cd "C:/a/b" && rm -rf build' in text
+        assert ws.describe_permission_request("Edit", {"file_path": "C:/x/app.py"}) == "Edit: C:/x/app.py"
+        assert ws.describe_permission_request("", None) == "Claude wants to use a tool"
 

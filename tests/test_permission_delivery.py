@@ -2,7 +2,8 @@
 popup, game window, Mission Control dashboard and Telegram bot."""
 
 import json
-import subprocess
+from pathlib import Path
+import threading
 import time
 
 import pytest
@@ -10,6 +11,7 @@ import pytest
 import antigravity_status as ags
 import permission_delivery as pd
 import status_store
+import widget_status as ws
 
 
 def make_session(**overrides):
@@ -125,64 +127,140 @@ class TestAntigravityDelivery:
         assert not list(status_dir.glob("_perm_response_*"))
 
 
+REQUEST_ID = "c" * 32
+
+
+@pytest.fixture
+def no_processes(monkeypatch):
+    """Fails the test if anything tries to start a process - the approval
+    path must never fall back to focusing and typing into a terminal."""
+    def _refuse(*args, **kwargs):
+        raise AssertionError(f"approval path started a process: {args!r}")
+
+    monkeypatch.setattr(pd.subprocess, "run", _refuse)
+    monkeypatch.setattr(pd.subprocess, "Popen", _refuse)
+
+
+@pytest.fixture
+def hook_side(status_dir, monkeypatch):
+    """The real Claude Code hook's polling code, pointed at the test dir."""
+    monkeypatch.setattr(ws, "STATUS_DIR", status_dir)
+    monkeypatch.setattr(ws, "PERMISSION_POLL_INTERVAL", 0.01)
+    monkeypatch.setattr(ws, "widget_is_running", lambda: True)
+    return ws
+
+
+def claude_prompt(status_dir, **fields):
+    defaults = dict(alertChoices=["allow", "deny"], permRequestId=REQUEST_ID)
+    defaults.update(fields)
+    return write_record(status_dir, **defaults)
+
+
+def run_hook_wait(session_id, request_id, offered=("allow", "deny"), wait=3):
+    found = {}
+
+    def _wait():
+        found["decision"] = ws.wait_for_permission_response(session_id, request_id, wait, list(offered))
+
+    thread = threading.Thread(target=_wait, daemon=True)
+    thread.start()
+    return thread, found
+
+
 class TestClaudeDelivery:
-    @pytest.fixture
-    def fake_run(self, monkeypatch):
-        calls = []
+    def test_hook_receives_what_delivery_writes(self, status_dir, hook_side, no_processes):
+        session = claude_prompt(status_dir)
+        thread, found = run_hook_wait("s1", REQUEST_ID)
+        result = pd.deliver(session, "allow")
+        thread.join(5)
+        assert result.ok and result.status == pd.STATUS_SENT
+        assert found["decision"] == "allow"
+        assert not list(status_dir.glob("_perm_response_*"))
 
-        def install(stdout="", exc=None):
-            def _run(cmd, **kwargs):
-                calls.append(cmd)
-                if exc is not None:
-                    raise exc
-                return subprocess.CompletedProcess(cmd, 0, stdout=stdout, stderr="")
-            monkeypatch.setattr(pd.subprocess, "run", _run)
-            return calls
+    def test_generic_deny_reaches_hook_as_deny(self, status_dir, hook_side, no_processes):
+        session = claude_prompt(status_dir)
+        thread, found = run_hook_wait("s1", REQUEST_ID)
+        assert pd.deliver(session, "deny").ok
+        thread.join(5)
+        assert found["decision"] == "deny"
 
-        return install
+    def test_always_only_when_offered_and_never_from_generic_allow(self, status_dir, hook_side, no_processes):
+        session = claude_prompt(status_dir, alertChoices=["allow", "always", "deny"])
+        assert pd.resolve_token(session, "allow") == "allow"  # one-tap never widens
+        thread, found = run_hook_wait("s1", REQUEST_ID, offered=("allow", "always", "deny"))
+        assert pd.deliver(session, "always").ok
+        thread.join(5)
+        assert found["decision"] == "always"
 
-    @pytest.mark.parametrize("stdout,status,ok", [
-        ("SENT:1\n", pd.STATUS_SENT, True),
-        ("FOCUS_DENIED\n", pd.STATUS_FOCUS_DENIED, False),
-        ("NOT_FOUND\n", pd.STATUS_NOT_FOUND, False),
-        ("ERROR:boom\n", pd.STATUS_ERROR, False),
-        ("", pd.STATUS_ERROR, False),
-    ])
-    def test_surfaces_script_result(self, status_dir, fake_run, stdout, status, ok):
-        calls = fake_run(stdout=stdout)
+        plain = claude_prompt(status_dir, permRequestId="d" * 32)
+        assert not pd.deliver(plain, "always").ok
+
+    def test_unclaimed_answer_is_taken_back_and_reported(self, status_dir, monkeypatch, no_processes):
+        # Nobody polls (the hook timed out or was killed): the answer must not
+        # be reported as delivered, and must not linger for a later reader.
+        monkeypatch.setattr(pd, "CLAUDE_ACK_TIMEOUT_SECONDS", 0.1)
+        session = claude_prompt(status_dir)
+        result = pd.deliver(session, "allow")
+        assert not result.ok and result.status == pd.STATUS_EXPIRED
+        assert not list(status_dir.glob("_perm_response_*"))
+
+    def test_prompt_without_request_id_is_terminal_only(self, status_dir, no_processes):
+        # Old hook install / widget down when the prompt fired: no hook is
+        # listening, so nothing is written and nothing is typed.
         session = write_record(status_dir, alertChoices=["1", "2", "3"])
         result = pd.deliver(session, "allow")
-        assert (result.ok, result.status) == (ok, status)
-        assert calls[0][-2:] == ["-Answer", "1"]
-        assert calls[0][calls[0].index("-ShellPid") + 1] == "4242"
+        assert not result.ok and result.status == pd.STATUS_TERMINAL_ONLY
+        assert not list(status_dir.glob("_perm_response_*"))
+        assert not pd.is_remotely_answerable(session)
 
-    def test_timeout_is_an_error_not_success(self, status_dir, fake_run):
-        fake_run(exc=subprocess.TimeoutExpired("powershell.exe", 1))
-        session = write_record(status_dir)
-        result = pd.deliver(session, "deny")
-        assert not result.ok and result.status == pd.STATUS_ERROR
-
-    def test_stale_snapshot_cannot_answer_next_prompt(self, status_dir, fake_run):
-        calls = fake_run(stdout="SENT:y\n")
-        snapshot = write_record(status_dir, updatedAt=time.time() - 30)
-        write_record(status_dir, updatedAt=time.time())  # a newer prompt replaced it
+    def test_stale_snapshot_cannot_answer_next_prompt(self, status_dir, no_processes):
+        snapshot = claude_prompt(status_dir)
+        claude_prompt(status_dir, permRequestId="e" * 32)  # a newer prompt replaced it
         result = pd.deliver(snapshot, "allow")
         assert not result.ok
-        assert calls == []
+        assert not list(status_dir.glob("_perm_response_*"))
 
-    def test_resolved_session_is_not_typed_into(self, status_dir, fake_run):
-        calls = fake_run(stdout="SENT:y\n")
-        session = write_record(status_dir)
-        write_record(status_dir, status="running", updatedAt=session.updated_at)
+    def test_resolved_session_gets_no_answer(self, status_dir, no_processes):
+        session = claude_prompt(status_dir)
+        claude_prompt(status_dir, status="running")
         assert not pd.deliver(session, "allow").ok
-        assert calls == []
+        assert not list(status_dir.glob("_perm_response_*"))
 
-    def test_deliver_async_reports_via_callback(self, status_dir, fake_run):
-        fake_run(stdout="SENT:y\n")
-        session = write_record(status_dir)
+    def test_deliver_async_reports_via_callback(self, status_dir, hook_side, no_processes):
+        session = claude_prompt(status_dir)
+        thread, _ = run_hook_wait("s1", REQUEST_ID)
         results = []
         pd.deliver_async(session, "allow", results.append).join(timeout=5)
+        thread.join(5)
         assert results and results[0].ok
+
+
+class TestNoTypingPath:
+    def test_send_keys_helper_is_gone(self):
+        root = Path(pd.__file__).resolve().parent
+        assert not (root / "send_permission.ps1").exists()
+        assert not hasattr(pd, "_send_keys_to_terminal")
+        sources = list(root.glob("*.py")) + list(root.glob("*.ps1"))
+        for folder in ("ui", "hooks", "companion"):
+            sources += list((root / folder).rglob("*.py"))
+        for path in sources:
+            text = path.read_text(encoding="utf-8", errors="ignore")
+            assert "SendWait(" not in text, path
+            assert "-Answer" not in text, path
+
+    def test_focus_terminal_only_focuses(self, monkeypatch):
+        calls = []
+        monkeypatch.setattr(pd.subprocess, "Popen", lambda cmd, **kw: calls.append(cmd))
+        assert pd.focus_terminal(make_session(shell_pid=4242)) is True
+        cmd = calls[0]
+        assert Path(cmd[cmd.index("-File") + 1]).name == "focus_session.ps1"
+        assert cmd[cmd.index("-ShellPid") + 1] == "4242"
+        assert "-Answer" not in cmd
+
+    @pytest.mark.parametrize("pid", [0, -1, None, "4242; calc"])
+    def test_focus_terminal_refuses_bad_pids(self, monkeypatch, pid):
+        monkeypatch.setattr(pd.subprocess, "Popen", lambda *a, **k: pytest.fail("started a process"))
+        assert pd.focus_terminal(make_session(shell_pid=pid)) is False
 
 
 def test_qt_relay_returns_result_on_gui_thread(monkeypatch):
@@ -197,7 +275,7 @@ def test_qt_relay_returns_result_on_gui_thread(monkeypatch):
 
     def fake_deliver(session, choice):
         worker_threads.append(threading.current_thread())
-        return pd._result(pd.STATUS_FOCUS_DENIED, "no focus", "y")
+        return pd._result(pd.STATUS_EXPIRED, "hook gone", "allow")
 
     monkeypatch.setattr(pd, "deliver", fake_deliver)
     seen = []
@@ -210,7 +288,7 @@ def test_qt_relay_returns_result_on_gui_thread(monkeypatch):
 
     assert seen, "callback never ran"
     result, callback_thread = seen[0]
-    assert result.status == pd.STATUS_FOCUS_DENIED
+    assert result.status == pd.STATUS_EXPIRED
     assert callback_thread is threading.main_thread()
     assert worker_threads[0] is not threading.main_thread()
 
@@ -224,17 +302,54 @@ def test_popup_card_reenables_buttons_after_failed_delivery(monkeypatch):
     captured = []
     monkeypatch.setattr(popup, "deliver_in_background",
                         lambda session, token, on_done: captured.append((token, on_done)))
-    card = popup.PermissionCard(make_session(alert_choices=["1", "2", "3"]))
-    card._on_choice("1")
-    assert captured[0][0] == "1"
+    card = popup.PermissionCard(make_session(alert_choices=["allow", "deny"], perm_request_id=REQUEST_ID))
+    card._on_choice("allow")
+    assert captured[0][0] == "allow"
     assert not any(b.isEnabled() for b in card._buttons)
-    card._on_choice("3")  # double click while in flight: ignored
+    card._on_choice("deny")  # double click while in flight: ignored
     assert len(captured) == 1
 
-    captured[0][1](pd._result(pd.STATUS_FOCUS_DENIED, "no focus", "1"))
+    captured[0][1](pd._result(pd.STATUS_EXPIRED, "hook gone", "allow"))
     assert all(b.isEnabled() for b in card._buttons)
-    assert "focus" in card._error_label.text().lower()
+    assert "terminal" in card._error_label.text().lower()
     card.deleteLater()
+
+
+def test_popup_card_without_request_id_offers_focus_not_answers(monkeypatch):
+    from PySide6.QtWidgets import QApplication
+
+    import ui.permission_popup as popup
+
+    QApplication.instance() or QApplication([])
+    monkeypatch.setattr(popup, "deliver_in_background",
+                        lambda *a: pytest.fail("terminal-only card tried to deliver"))
+    focused = []
+    monkeypatch.setattr(pd, "focus_terminal", lambda session: focused.append(session.shell_pid) or True)
+
+    card = popup.PermissionCard(make_session(alert_choices=["1", "2", "3"]))
+    labels = [b.text() for b in card._buttons]
+    assert labels == ["Focus terminal"]
+    card._focus_btn.click()
+    assert focused == [4242]
+    card.deleteLater()
+
+
+def test_popup_rebuilds_card_when_prompt_turns_terminal_only(status_dir, monkeypatch):
+    from PySide6.QtWidgets import QApplication
+
+    import ui.permission_popup as popup
+
+    QApplication.instance() or QApplication([])
+    live = claude_prompt(status_dir)
+    window = popup.PermissionPopup([live])
+    assert [b.text() for b in window._cards["s1"]._buttons] == ["Allow", "Deny"]
+
+    # The hook's wait ran out: same session, no request id any more.
+    write_record(status_dir, alertChoices=[])
+    window._auto_refresh()
+    assert [b.text() for b in window._cards["s1"]._buttons] == ["Focus terminal"]
+    window.close()
+    window.deleteLater()
 
 
 class TestResponsePathConfinement:
@@ -266,7 +381,3 @@ class TestResponsePathConfinement:
         # to other tests).
         assert not list(status_dir.parent.parent.glob("*pwn*"))
 
-
-def test_ambiguous_window_is_surfaced_not_success():
-    result = pd._parse_script_output("AMBIGUOUS_WINDOW:4\n", "y")
-    assert not result.ok and result.status == pd.STATUS_AMBIGUOUS

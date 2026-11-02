@@ -37,7 +37,10 @@ def generate():
             updated_at=now - 35,
             alert="Claude needs your permission to run git push",
             alert_full="Claude needs your permission to run git push to origin master",
-            alert_choices=["allow", "deny", "always"],
+            alert_choices=["allow", "always", "deny"],
+            # A hook is waiting on this prompt, so the card shows answer
+            # buttons rather than "answer in the terminal".
+            perm_request_id="0123456789abcdef0123456789abcdef",
             tokens_in=9300,
             tokens_out=400,
             context_tokens=134000,

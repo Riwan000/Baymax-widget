@@ -263,6 +263,52 @@ def test_stale_callback_cannot_answer_new_prompt(unpaired, monkeypatch):
     assert "No longer pending" in update.callback_query.edit_message_text.call_args[0][0]
 
 
+def _claude_prompt_without_request_id(tmp_path, monkeypatch):
+    status_dir = tmp_path / "status"
+    status_dir.mkdir()
+    monkeypatch.setattr(status_store, "STATUS_DIR", status_dir)
+    (status_dir / "cc.json").write_text(json.dumps({
+        "sessionId": "cc-1", "tool": "claude", "status": "permission", "project": "p",
+        "shellPid": 4242, "alertChoices": ["1", "2", "3"], "updatedAt": time.time(),
+    }), encoding="utf-8")
+    session = status_store.get_sessions()[0]
+    return status_dir, session
+
+
+def _refuse_processes(monkeypatch):
+    def _refuse(*args, **kwargs):
+        raise AssertionError(f"Telegram approval started a process: {args!r}")
+
+    monkeypatch.setattr(permission_delivery.subprocess, "run", _refuse)
+    monkeypatch.setattr(permission_delivery.subprocess, "Popen", _refuse)
+
+
+def test_watcher_offers_no_approve_for_terminal_only_prompt(unpaired, monkeypatch):
+    _, session = _claude_prompt_without_request_id(unpaired, monkeypatch)
+    telegram_bot = AsyncMock()
+    watcher = SessionWatcher(bot=telegram_bot, target_chat_id=1000)
+    with patch("companion.health.sensor.health_manager.update", return_value=[]):
+        asyncio.run(watcher.poll_once())
+    kwargs = telegram_bot.send_message.call_args[1]
+    data = [b.callback_data for row in kwargs["reply_markup"].inline_keyboard for b in row]
+    assert not any(d.startswith(("perm:allow:", "perm:deny:")) for d in data)
+    assert "terminal" in kwargs["text"]
+
+
+@pytest.mark.parametrize("action", ["allow", "deny"])
+def test_callback_cannot_trigger_typing(unpaired, monkeypatch, action):
+    # Even a hand-crafted callback for a Claude prompt with no request id
+    # must neither type into the terminal nor write a response.
+    config.save_config(allowed_user_id=1000)
+    status_dir, session = _claude_prompt_without_request_id(unpaired, monkeypatch)
+    _refuse_processes(monkeypatch)
+    fp = permission_delivery.prompt_fingerprint(session)
+    update, context = _update(1000, data=f"perm:{action}:{fp}")
+    asyncio.run(bot.button_callback(update, context))
+    assert "terminal" in update.callback_query.edit_message_text.call_args[0][0]
+    assert not list(status_dir.glob("_perm_response_*"))
+
+
 def test_pairing_code_never_logged(unpaired, caplog):
     import logging
 

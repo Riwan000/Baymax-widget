@@ -319,6 +319,7 @@ def test_api_requires_token(test_env):
         ("GET", "/api/openrouter"),
         ("POST", "/api/health/water"),
         ("POST", "/api/sessions/x/permission"),
+        ("POST", "/api/sessions/x/focus"),
         ("DELETE", "/api/memory/facts/1"),
         ("GET", "/docs"),
         ("GET", "/openapi.json"),
@@ -397,8 +398,20 @@ def test_legit_flow_approves_antigravity_prompt(test_env):
     assert written == {"decision": "deny", "requestId": "1111111111111111"}
 
 
-def test_permission_reports_delivery_failure(test_env, monkeypatch):
+def _refuse_processes(monkeypatch):
     import permission_delivery
+
+    def _refuse(*args, **kwargs):
+        raise AssertionError(f"dashboard approval started a process: {args!r}")
+
+    monkeypatch.setattr(permission_delivery.subprocess, "run", _refuse)
+    monkeypatch.setattr(permission_delivery.subprocess, "Popen", _refuse)
+
+
+def test_claude_prompt_without_request_id_cannot_be_approved_or_typed(test_env, monkeypatch):
+    # Old hook install / widget down when the prompt fired: no hook waits for
+    # a response file, and the dashboard must not fall back to typing.
+    _refuse_processes(monkeypatch)
     status_dir = test_env["status_dir"]
     (status_dir / "cc.json").write_text(json.dumps({
         "sessionId": "cc-1",
@@ -408,15 +421,86 @@ def test_permission_reports_delivery_failure(test_env, monkeypatch):
         "shellPid": 4242,
         "updatedAt": time.time(),
     }), encoding="utf-8")
-    monkeypatch.setattr(
-        permission_delivery, "_send_keys_to_terminal",
-        lambda session, token: permission_delivery._result("FOCUS_DENIED", "no focus", token),
-    )
     client = test_env["client"]
     shown = next(s for s in client.get("/api/sessions").json() if s["id"] == "cc-1")
+    assert shown["can_approve"] is False
     r = client.post("/api/sessions/cc-1/permission", json={"decision": "allow", "prompt_id": shown["prompt_id"]})
-    assert r.status_code == 502
-    assert "FOCUS_DENIED" in r.json()["detail"]
+    assert r.status_code == 409
+    assert "terminal" in r.json()["detail"]
+    assert not list(status_dir.glob("_perm_response_*"))
+
+
+def test_claude_prompt_with_request_id_answers_the_hook(test_env, monkeypatch):
+    import threading
+
+    import widget_status as ws
+
+    _refuse_processes(monkeypatch)
+    status_dir = test_env["status_dir"]
+    monkeypatch.setattr(ws, "STATUS_DIR", status_dir)
+    monkeypatch.setattr(ws, "widget_is_running", lambda: True)
+    request_id = "c" * 32
+    (status_dir / "cc.json").write_text(json.dumps({
+        "sessionId": "cc-2", "tool": "claude", "status": "permission", "project": "widget",
+        "alertChoices": ["allow", "deny"], "permRequestId": request_id, "updatedAt": time.time(),
+    }), encoding="utf-8")
+    found = {}
+    waiter = threading.Thread(
+        target=lambda: found.update(d=ws.wait_for_permission_response("cc-2", request_id, 3, ["allow", "deny"])),
+        daemon=True,
+    )
+    waiter.start()
+
+    client = test_env["client"]
+    shown = next(s for s in client.get("/api/sessions").json() if s["id"] == "cc-2")
+    assert shown["can_approve"] is True
+    r = client.post("/api/sessions/cc-2/permission", json={"decision": "deny", "prompt_id": shown["prompt_id"]})
+    waiter.join(5)
+    assert r.status_code == 200
+    assert found["d"] == "deny"
+
+
+def test_expired_claude_request_reports_terminal(test_env, monkeypatch):
+    import permission_delivery
+
+    _refuse_processes(monkeypatch)
+    monkeypatch.setattr(permission_delivery, "CLAUDE_ACK_TIMEOUT_SECONDS", 0.1)
+    status_dir = test_env["status_dir"]
+    (status_dir / "cc.json").write_text(json.dumps({
+        "sessionId": "cc-3", "tool": "claude", "status": "permission", "project": "widget",
+        "alertChoices": ["allow", "deny"], "permRequestId": "d" * 32, "updatedAt": time.time(),
+    }), encoding="utf-8")
+    client = test_env["client"]
+    shown = next(s for s in client.get("/api/sessions").json() if s["id"] == "cc-3")
+    r = client.post("/api/sessions/cc-3/permission", json={"decision": "allow", "prompt_id": shown["prompt_id"]})
+    assert r.status_code == 409
+    assert "EXPIRED" in r.json()["detail"]
+
+
+def test_focus_endpoint_only_focuses(test_env, monkeypatch):
+    import permission_delivery
+
+    focused = []
+    monkeypatch.setattr(permission_delivery, "focus_terminal", lambda s: focused.append(s.session_id) or True)
+    status_dir = test_env["status_dir"]
+    (status_dir / "cc.json").write_text(json.dumps({
+        "sessionId": "cc-4", "tool": "claude", "status": "permission", "project": "widget",
+        "shellPid": 4242, "updatedAt": time.time(),
+    }), encoding="utf-8")
+    client = test_env["client"]
+    assert client.post("/api/sessions/nope/focus").status_code == 404
+    assert client.post("/api/sessions/cc-4/focus").status_code == 200
+    assert focused == ["cc-4"]
+
+
+def test_index_does_not_interpolate_raw_values_into_markup():
+    from companion.dashboard.server import STATIC_DIR
+
+    html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+    assert 'class="session ${s.status}"' not in html
+    assert 'class="pill ${s.status}"' not in html
+    assert "deleteFact(${f.id})" not in html
+    assert "statusClassFor(s.status)" in html
 
 
 def test_stale_page_cannot_approve_newer_prompt(test_env):

@@ -177,12 +177,14 @@ document.querySelectorAll("nav button").forEach(b => b.onclick = () => {
 function barChart(el, items, { max, color = "#00a86b", warnBelow, unit = "" } = {}) {
   if (!items.length) { el.innerHTML = '<div class="empty">No data yet — Baymax is still learning your rhythm.</div>'; return; }
   const W = 520, H = 170, pad = 22, bw = (W - pad * 2) / items.length;
-  const top = max || Math.max(1, ...items.map(i => i.value || 0)) * 1.15;
+  // Values come from the API and are interpolated into SVG markup below, so
+  // they are forced to numbers first (a string here would be raw HTML).
+  const top = max || Math.max(1, ...items.map(i => Number(i.value) || 0)) * 1.15;
   let s = `<svg viewBox="0 0 ${W} ${H + 18}" width="100%">`;
   items.forEach((it, i) => {
-    const v = it.value || 0, h = (v / top) * H, x = pad + i * bw + bw * 0.15, y = H - h;
+    const v = Number(it.value) || 0, h = (v / top) * H, x = pad + i * bw + bw * 0.15, y = H - h;
     const c = warnBelow != null && v > 0 && v < warnBelow ? "#f5b942" : color;
-    s += `<rect x="${x}" y="${y}" width="${bw * 0.7}" height="${Math.max(h, v ? 2 : 0)}" rx="3" fill="${c}"><title>${esc(it.label)}: ${v}${unit}</title></rect>`;
+    s += `<rect x="${x}" y="${y}" width="${bw * 0.7}" height="${Math.max(h, v ? 2 : 0)}" rx="3" fill="${esc(c)}"><title>${esc(it.label)}: ${v}${esc(unit)}</title></rect>`;
     if (items.length <= 16) s += `<text x="${x + bw * 0.35}" y="${H + 13}" text-anchor="middle">${esc(it.short)}</text>`;
   });
   if (warnBelow != null) { const y = H - (warnBelow / top) * H; s += `<line x1="${pad}" x2="${W - pad}" y1="${y}" y2="${y}" stroke="#f5b94266" stroke-dasharray="4 4"/>`; }
@@ -193,15 +195,15 @@ const shortDate = d => d ? d.slice(5).replace("-", "/") : "";
 // Live stream
 let lastSessions = [];
 function renderVitals(v) {
-  $("vStreak").innerHTML = `${v.focus_streak_mins}<small>min</small>`;
+  $("vStreak").innerHTML = `${esc(v.focus_streak_mins)}<small>min</small>`;
   const pct = Math.min(100, (v.focus_streak_mins % 20) / 20 * 100 || (v.focus_streak_mins ? 100 : 0));
   $("streakBar").firstElementChild.style.width = pct + "%";
   $("streakBar").classList.toggle("warn", v.focus_streak_mins >= 50);
   $("streakHint").textContent = v.focus_streak_mins >= 50 ? "Time to stand up and stretch 🧘" : `Next eye break in ${20 - (v.focus_streak_mins % 20)} min`;
-  $("vToday").innerHTML = `${v.total_focus_mins_today}<small>min</small>`;
+  $("vToday").innerHTML = `${esc(v.total_focus_mins_today)}<small>min</small>`;
   $("vBreaks").textContent = v.breaks_count;
-  $("vWater").innerHTML = `${v.water_count}<small>glasses</small>`;
-  $("vRest").innerHTML = v.rest_hours ? `${v.rest_hours}<small>h</small>` : "—";
+  $("vWater").innerHTML = `${esc(v.water_count)}<small>glasses</small>`;
+  $("vRest").innerHTML = v.rest_hours ? `${esc(v.rest_hours)}<small>h</small>` : "—";
   $("vWake").textContent = v.wake_time ? `Woke at ${v.wake_time.slice(0, 5)}${v.sleep_deficit ? " · mild sleep debt" : ""}` : "Not tracked yet";
   $("lateBanner").style.display = v.is_late_night ? "block" : "none";
 }
@@ -209,29 +211,37 @@ function renderVitals(v) {
 function fmtDur(sec) { sec = Math.max(0, Math.floor(sec)); const m = Math.floor(sec / 60), s = sec % 60; return m ? `${m}m ${s}s` : `${s}s`; }
 
 let lastSig = "";
+const STATUS_CLASSES = new Set(["running", "permission", "idle", "finished", "stale", "done"]);
+const statusClassFor = status => STATUS_CLASSES.has(status) ? status : "";
 function renderSessions(sessions) {
   lastSessions = sessions;
   const perms = sessions.filter(s => s.status === "permission").length;
   $("permBadge").innerHTML = perms ? `<span class="pill permission">${perms}</span>` : "";
   document.title = perms ? `(${perms}) Approval needed — Baymax` : "Baymax Mission Control";
   // Rebuild only on real changes, so buttons aren't replaced under the cursor mid-click
-  const sig = JSON.stringify(sessions.map(s => [s.id, s.status, s.task, s.current_tool_detail, s.alert, s.context_label, s.turn_started_at]));
+  const sig = JSON.stringify(sessions.map(s => [s.id, s.status, s.task, s.current_tool_detail, s.alert, s.context_label, s.turn_started_at, s.prompt_id, s.can_approve]));
   if (sig === lastSig) return;
   lastSig = sig;
   const list = $("sessionList");
   if (!sessions.length) { list.innerHTML = '<div class="empty">💤 No AI coding sessions right now. Baymax is recharging.</div>'; return; }
   list.innerHTML = sessions.map(s => {
-    const timer = s.status === "running" && s.turn_started_at ? `<span class="timer" data-start="${s.turn_started_at}"></span>` : "";
-    return `<div class="session ${s.status}">
+    // status lands in class attributes, so it is allow-listed, not just escaped:
+    // an unknown value from a crafted status file simply gets no styling.
+    const statusClass = statusClassFor(s.status);
+    const start = Number(s.turn_started_at) || 0;
+    const timer = s.status === "running" && start ? `<span class="timer" data-start="${start}"></span>` : "";
+    return `<div class="session ${statusClass}">
       <div><span class="name">${esc(s.project)}</span>
         <span class="pill ${s.tool === "antigravity" ? "agy" : ""}">${esc(s.tool_label)}</span>
-        <span class="pill ${s.status}">${esc(s.status)}</span></div>
+        <span class="pill ${statusClass}">${esc(s.status)}</span></div>
       <div class="sub">${timer}</div>
       ${s.task ? `<div class="task" title="${esc(s.task)}">${esc(s.task)}</div>` : ""}
       <div class="meta">${s.current_tool ? `🔧 ${esc(s.current_tool_detail || s.current_tool)}` : ""}${s.model ? ` · ${esc(s.model)}` : ""}${s.context_label ? ` · ${esc(s.context_label)} ctx` : ""}</div>
       ${s.status === "permission" ? `<div class="alert">${esc(s.alert || "Approval required")}</div>
-        <div class="actions"><button class="btn" data-id="${esc(s.id)}" data-prompt="${esc(s.prompt_id)}" data-decision="allow" onclick="decide(this)">✅ Approve</button>
-        <button class="btn deny" data-id="${esc(s.id)}" data-prompt="${esc(s.prompt_id)}" data-decision="deny" onclick="decide(this)">❌ Deny</button></div>` : ""}
+        ${s.can_approve ? `<div class="actions"><button class="btn" data-id="${esc(s.id)}" data-prompt="${esc(s.prompt_id)}" data-decision="allow" onclick="decide(this)">✅ Approve</button>
+        <button class="btn deny" data-id="${esc(s.id)}" data-prompt="${esc(s.prompt_id)}" data-decision="deny" onclick="decide(this)">❌ Deny</button></div>`
+        : `<div class="actions"><span class="sub">Answer this one in the terminal.</span>
+        <button class="btn ghost" data-id="${esc(s.id)}" onclick="focusTerminal(this)">🖥️ Focus terminal</button></div>`}` : ""}
     </div>`;
   }).join("");
   tickTimers();
@@ -255,7 +265,7 @@ function connect() {
 }
 
 // Actions
-async function logWater() { const r = await api("/api/health/water", { method: "POST" }); $("vWater").innerHTML = `${r.water_count}<small>glasses</small>`; toast("Hydration logged 💧"); }
+async function logWater() { const r = await api("/api/health/water", { method: "POST" }); $("vWater").innerHTML = `${esc(r.water_count)}<small>glasses</small>`; toast("Hydration logged 💧"); }
 async function setFatigue(n) {
   await api("/api/health/fatigue", { method: "POST", body: JSON.stringify({ score: n }) });
   $("vFatigue").textContent = n <= 4 ? "Healthy flow state. Keep going!" : n <= 7 ? "Moderate strain — 5 min break + water." : "Please step away for 15–20 minutes.";
@@ -269,12 +279,20 @@ async function decide(btn) {
   try { await api(`/api/sessions/${encodeURIComponent(id)}/permission`, { method: "POST", body: JSON.stringify({ decision, prompt_id: prompt }) }); toast(decision === "allow" ? "Approved ✅" : "Denied ❌"); }
   catch (e) { toast("Failed: " + e.message); }
 }
+// Prompts nobody is waiting on remotely are answered in the terminal; this
+// only brings that window forward (the server never types for us).
+async function focusTerminal(btn) {
+  try { await api(`/api/sessions/${encodeURIComponent(btn.dataset.id)}/focus`, { method: "POST" }); toast("Terminal focused 🖥️"); }
+  catch (e) { toast("Failed: " + e.message); }
+}
 async function addFact() {
   const fact = $("factText").value.trim(); if (!fact) return;
   await api("/api/memory/facts", { method: "POST", body: JSON.stringify({ category: $("factCat").value, fact }) });
   $("factText").value = ""; toast("Baymax will remember that"); loadMemory();
 }
-async function deleteFact(id) { await api(`/api/memory/facts/${id}`, { method: "DELETE" }); loadMemory(); }
+// The id travels in a data-* attribute (like decide()), never inside the
+// inline onclick: a non-numeric id would otherwise be executed as JS.
+async function deleteFact(id) { await api(`/api/memory/facts/${encodeURIComponent(id)}`, { method: "DELETE" }); loadMemory(); }
 
 // Loaders
 async function loadHealth() {
@@ -285,10 +303,10 @@ async function loadHealth() {
 async function loadHistory() {
   const h = await api("/api/history");
   barChart($("historyChart"), h.daily.map(d => ({ value: d.minutes, label: `${d.date} (${d.prompts} prompts)`, short: shortDate(d.date) })), { unit: " min" });
-  const max = Math.max(1, ...h.top_projects.map(p => p.prompts));
+  const max = Math.max(1, ...h.top_projects.map(p => Number(p.prompts) || 0));
   $("topProjects").innerHTML = h.top_projects.length ? h.top_projects.map(p => `
-    <div style="margin-bottom:9px"><div style="display:flex;justify-content:space-between"><span>${esc(p.project)}</span><span class="sub">${p.prompts} prompts</span></div>
-    <div class="bar"><div style="width:${p.prompts / max * 100}%"></div></div></div>`).join("") : '<div class="empty">No prompts logged yet.</div>';
+    <div style="margin-bottom:9px"><div style="display:flex;justify-content:space-between"><span>${esc(p.project)}</span><span class="sub">${esc(p.prompts)} prompts</span></div>
+    <div class="bar"><div style="width:${(Number(p.prompts) || 0) / max * 100}%"></div></div></div>`).join("") : '<div class="empty">No prompts logged yet.</div>';
 }
 async function loadMemory() {
   const m = await api("/api/memory");
@@ -299,7 +317,7 @@ async function loadMemory() {
   $("workspaces").innerHTML = Object.entries(m.workspaces).map(([k, v]) => `<details><summary>${esc(k)} <span class="sub">(${v.length})</span></summary>
     <div class="ws">${v.map(p => `<span>${esc(p)}</span>`).join("")}</div></details>`).join("") || '<div class="empty">No workspaces registered.</div>';
   $("facts").innerHTML = m.facts.map(f => `<tr><td><span class="pill">${esc(f.category)}</span></td><td>${esc(f.fact)}</td>
-    <td><button class="btn ghost sm" onclick="deleteFact(${f.id})">✕</button></td></tr>`).join("") || '<tr><td colspan="3" class="sub">No facts yet.</td></tr>';
+    <td><button class="btn ghost sm" data-fact="${esc(f.id)}" onclick="deleteFact(this.dataset.fact)">✕</button></td></tr>`).join("") || '<tr><td colspan="3" class="sub">No facts yet.</td></tr>';
 }
 
 // Boot

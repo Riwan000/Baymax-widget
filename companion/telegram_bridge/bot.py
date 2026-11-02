@@ -267,7 +267,14 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await query.edit_message_text(f"{original}\n\n⌛ No longer pending ({time_str}) - nothing sent.")
         return
 
-    # deliver() may block for seconds (SendKeys path); keep the bot loop free.
+    if not permission_delivery.is_remotely_answerable(session):
+        # Can't be answered from here (no hook waiting); deliver() would
+        # refuse too - this just says it plainly.
+        await query.edit_message_text(f"{original}\n\n⌨️ Answer this one in the terminal on your PC ({time_str}).")
+        return
+
+    # deliver() waits up to ~2s for the hook to pick the answer up; keep the
+    # bot loop free.
     result = await asyncio.to_thread(permission_delivery.deliver, session, action)
     if result.ok:
         action_label = "✅ Approved" if action == "allow" else "❌ Denied"

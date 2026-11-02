@@ -1,8 +1,10 @@
 """Qt bridge for permission_delivery: runs delivery off the GUI thread and
 hands the result back ON the GUI thread.
 
-deliver() can block for seconds (PowerShell + a CIM process walk), which
-froze the widget when called from a click handler; and its worker-thread
+deliver() can block for seconds (it waits for the Claude Code hook to pick
+the answer up), which froze the widget when called from a click handler -
+the old SendKeys path was worse, with a PowerShell CIM process walk; and its
+worker-thread
 callback must not touch widgets. A QObject living on the GUI thread whose
 signal is emitted from the worker gets a queued connection automatically, so
 the slot runs on the GUI thread.

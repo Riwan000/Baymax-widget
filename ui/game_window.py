@@ -48,6 +48,7 @@ from PySide6.QtWidgets import (
 )
 
 import status_store
+import permission_delivery
 from ui.permission_relay import deliver_in_background
 from companion.brain import memory
 from companion.dashboard.icon import ensure_icon
@@ -909,7 +910,23 @@ class GameWindow(QWidget):
                 cl.addWidget(tool_info)
 
             # Permission Approvals (1-Click)
-            if is_perm:
+            if is_perm and not permission_delivery.is_remotely_answerable(s):
+                # No hook is waiting for a response file (old hook install, or
+                # the widget wasn't up when the prompt fired): nothing can be
+                # answered from here, and typing into the terminal for the
+                # user was removed because it can hit the wrong tab/window.
+                p_box = QFrame()
+                p_box.setStyleSheet("background-color: #0f172a; border: 1px solid #f59e0b; border-radius: 6px; padding: 8px;")
+                pl = QHBoxLayout(p_box)
+                pl.addWidget(QLabel("⚠️ Answer this prompt in the terminal."))
+                pl.addStretch()
+                btn_focus = QPushButton("🖥️ Focus terminal")
+                btn_focus.clicked.connect(
+                    lambda _, sess=s: permission_delivery.focus_terminal(sess)
+                )
+                pl.addWidget(btn_focus)
+                cl.addWidget(p_box)
+            elif is_perm:
                 p_box = QFrame()
                 p_box.setStyleSheet("background-color: #0f172a; border: 1px solid #f59e0b; border-radius: 6px; padding: 8px;")
                 pl = QHBoxLayout(p_box)

@@ -41,9 +41,11 @@ class Session:
     alert: str = ""
     alert_full: str = ""          # full permission message (up to 2000 chars)
     alert_choices: list = None    # parsed option tokens e.g. ["y","n","always"]
-    # Antigravity only: nonce of the pending permission request. A response
-    # file must echo it back, so an answer written after the hook timed out
-    # can't silently answer the NEXT gated tool call.
+    # Nonce of the pending permission request (Antigravity's gated tools,
+    # Claude Code's PermissionRequest hook). A response file must echo it
+    # back, so an answer written after the hook timed out can't silently
+    # answer the NEXT prompt. Empty on a Claude Code prompt nobody can answer
+    # remotely - that one must be answered in the terminal.
     perm_request_id: str = ""
 
     tokens_in: int = 0
