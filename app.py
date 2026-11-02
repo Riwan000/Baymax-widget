@@ -1,6 +1,6 @@
 """Entry point: always-on-top widget showing live Claude Code CLI sessions."""
 
-from datetime import datetime
+import logging
 from pathlib import Path
 import sys
 import winsound
@@ -11,12 +11,14 @@ from PySide6.QtNetwork import QLocalServer
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
 import status_store
+from logging_setup import RepeatFailureLogger, configure_logging
 from ui.avatar_window import AvatarWindow
 from ui.game_window import GameWindow, SINGLE_INSTANCE_SERVER_NAME
 from ui.main_window import MainWindow
 from ui.permission_popup import PermissionPopup
 
 
+logger = logging.getLogger("baymax.app")
 POLL_INTERVAL_MS = 2000
 LOCK_PATH = status_store.STATUS_DIR / "_widget.lock"
 FOCUS_SCRIPT_PATH = Path(__file__).resolve().parent / "focus_session.ps1"
@@ -49,6 +51,7 @@ def quit_if_idle(app):
 
 
 def main():
+    configure_logging()
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
 
@@ -68,13 +71,13 @@ def main():
         from companion.brain import memory
         memory.init_db()
     except Exception:
-        pass
+        logger.exception("Memory database init failed; companion memory disabled")
 
     # Launch background Telegram bridge thread if configured
     try:
         import asyncio
         import threading
-        from companion.telegram_bridge import config
+        from companion.telegram_bridge import config, pairing
         from companion.telegram_bridge.bot import create_telegram_app
         from companion.telegram_bridge.watcher import SessionWatcher
 
@@ -84,37 +87,40 @@ def main():
 
         if bot_token:
             def _run_telegram():
-                log_file = Path(__file__).resolve().parent / "companion" / "outputs" / "telegram.log"
-                log_file.parent.mkdir(parents=True, exist_ok=True)
-
-                def _log(msg):
-                    try:
-                        with open(log_file, "a", encoding="utf-8") as f:
-                            f.write(f"[{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] {msg}\n")
-                    except Exception:
-                        pass
+                tg_logger = logging.getLogger("baymax.telegram")
 
                 async def _telegram_main():
                     try:
-                        _log("Starting Telegram Bot initialization...")
+                        tg_logger.info("Starting Telegram Bot initialization...")
                         t_app = create_telegram_app(bot_token)
                         await t_app.initialize()
                         await t_app.start()
                         await t_app.updater.start_polling()
 
                         bot_info = await t_app.bot.get_me()
-                        _log(f"SUCCESS: Connected to Telegram as @{bot_info.username}")
+                        tg_logger.info("Connected to Telegram as @%s", bot_info.username)
 
-                        if allowed_id:
-                            _log(f"Starting SessionWatcher for User ID {allowed_id}")
-                            watcher = SessionWatcher(t_app.bot, allowed_id)
-                            await watcher.run_loop(poll_interval=2.0)
-                        else:
-                            _log("No allowed_user_id; waiting for /start pairing...")
-                            while True:
-                                await asyncio.sleep(10)
-                    except Exception as err:
-                        _log(f"ERROR: {err}")
+                        # Re-read config instead of trusting the startup snapshot:
+                        # pairing (/start <code>) binds a user while we're running,
+                        # and a loop that only slept would never start alerts.
+                        target_id = allowed_id
+                        if not target_id:
+                            # The code itself never goes to baymax.log (logs get
+                            # pasted into bug reports); only where to find it.
+                            pairing.ensure_code()
+                            tg_logger.warning(
+                                "Telegram not paired. Pairing code (single use, "
+                                "expires in %d min) is in %s",
+                                pairing.PAIRING_TTL_SECONDS // 60, pairing.PAIRING_FILE,
+                            )
+                        while not target_id:
+                            await asyncio.sleep(2)
+                            target_id = config.load_config().get("allowed_user_id")
+                        tg_logger.info("Starting SessionWatcher for User ID %s", target_id)
+                        watcher = SessionWatcher(t_app.bot, target_id)
+                        await watcher.run_loop(poll_interval=2.0)
+                    except Exception:
+                        tg_logger.exception("Telegram bridge stopped")
 
                 t_loop = asyncio.new_event_loop()
                 asyncio.set_event_loop(t_loop)
@@ -123,24 +129,14 @@ def main():
             th = threading.Thread(target=_run_telegram, daemon=True, name="BaymaxTelegramThread")
             th.start()
     except Exception:
-        pass
+        logger.exception("Telegram bridge startup failed; bridge disabled")
 
     # Launch background Mission Control Web API server
     try:
         from companion.dashboard.server import start_in_thread
-        dash_log = Path(__file__).resolve().parent / "companion" / "outputs" / "dashboard.log"
-        dash_log.parent.mkdir(parents=True, exist_ok=True)
-
-        def _log_dashboard(msg):
-            try:
-                with open(dash_log, "a", encoding="utf-8") as f:
-                    f.write(f"[{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] {msg}\n")
-            except Exception:
-                pass
-
-        start_in_thread(log=_log_dashboard)
+        start_in_thread(log=logging.getLogger("baymax.dashboard").info)
     except Exception:
-        pass
+        logger.exception("Dashboard startup failed; Mission Control disabled")
 
     window = MainWindow()
     avatar = AvatarWindow()
@@ -191,7 +187,7 @@ def main():
         try:
             winsound.MessageBeep(winsound.MB_ICONASTERISK)
         except Exception:
-            pass
+            logger.debug("Completion beep failed", exc_info=True)
 
         duration_text = f"{session.turn_duration:.1f}s" if session.turn_duration > 0 else "done"
         task_preview = session.task or session.prompt or "Task finished"
@@ -215,7 +211,7 @@ def main():
             game.unlock_achievement("first_blood")
             game.adjust_energy(-2, "Agent turn")
         except Exception:
-            pass
+            logger.exception("Game engine update failed on task completion")
 
     window.task_completed.connect(show_task_completed)
 
@@ -234,7 +230,7 @@ def main():
             from companion.game.engine import get_game_engine
             get_game_engine().unlock_achievement("token_titan")
         except Exception:
-            pass
+            logger.exception("Game engine update failed on token warning")
 
     window.token_warning.connect(show_token_warning)
 
@@ -377,7 +373,7 @@ def main():
             card = health_manager.format_summary_card()
             tray.showMessage("Baymax Health Vitals", card, QSystemTrayIcon.Information, 8000)
         except Exception:
-            pass
+            logger.exception("Health vitals card failed")
 
     vitals_action = QAction("Health Vitals 🏥")
     vitals_action.triggered.connect(show_vitals)
@@ -389,7 +385,7 @@ def main():
             health_manager.ergonomics.log_water(1)
             tray.showMessage("Baymax", "Glass of water logged! Keep hydrating. 💧", QSystemTrayIcon.Information, 3000)
         except Exception:
-            pass
+            logger.exception("Logging water failed")
 
     water_action = QAction("Log Water 💧")
     water_action.triggered.connect(log_water_tray)
@@ -400,7 +396,7 @@ def main():
         try:
             os.startfile("https://openrouter.ai/credits")
         except Exception:
-            pass
+            logger.warning("Could not open OpenRouter portal", exc_info=True)
 
     openrouter_action = QAction("OpenRouter Credits: ... 🪙")
     openrouter_action.triggered.connect(open_openrouter_portal)
@@ -426,6 +422,8 @@ def main():
 
     window.hidden_to_tray.connect(sync_hide_state)
 
+    poll_failures = RepeatFailureLogger(logging.getLogger("baymax.poll"))
+
     def on_poll():
         window.refresh()
         sessions = status_store.get_sessions()
@@ -440,8 +438,9 @@ def main():
             health_alerts = health_manager.update()
             for alert in health_alerts:
                 tray.showMessage("Baymax Health Alert", alert, QSystemTrayIcon.Warning, 9000)
-        except Exception:
-            pass
+            poll_failures.success("health poll")
+        except Exception as exc:
+            poll_failures.failure("health poll", exc)
 
         # Update OpenRouter credits in tray menu
         try:
@@ -451,8 +450,9 @@ def main():
                 openrouter_action.setText(f"OpenRouter: {cr.get('formatted')} 🪙")
             elif cr.get("status") == "no_key":
                 openrouter_action.setText("OpenRouter: No Key 🪙")
-        except Exception:
-            pass
+            poll_failures.success("OpenRouter poll")
+        except Exception as exc:
+            poll_failures.failure("OpenRouter poll", exc)
 
     # Initial sync
     on_poll()

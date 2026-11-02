@@ -5,12 +5,14 @@ Supports:
 - Away-from-desk push notifications for completed tasks and errors
 - Two-way natural dialogue powered by local Ollama & LangGraph
 - Live status checks (/status) and project workspace browser (/projects)
-- Strict security filter locked to Riwano's Telegram user ID
+- Strict security filter locked to one Telegram user ID, bound only through
+  an explicit local pairing code (see pairing.py) - never "first to /start"
 """
 
 import asyncio
 from datetime import datetime
 from pathlib import Path
+import re
 import sys
 
 from telegram import Update
@@ -27,31 +29,68 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+import permission_delivery
 import status_store
 from companion.brain import memory
 from companion.brain.graph import baymax_graph
 from companion.health.sensor import health_manager
-from companion.telegram_bridge import config
-from companion.telegram_bridge.watcher import SessionWatcher, execute_permission_answer
+from companion.telegram_bridge import config, pairing
+
+_FINGERPRINT_RE = re.compile(r"^[0-9a-f]{%d}$" % permission_delivery.FINGERPRINT_CHARS)
+UNAUTHORIZED_TEXT = "⛔ Unauthorized. This Baymax companion is private."
 
 
-def is_authorized(user_id: int) -> bool:
-    """Verifies that the message sender matches the authorized Telegram user ID."""
-    cfg = config.load_config()
-    allowed = cfg.get("allowed_user_id")
-    if not allowed:
-        # First-time bootstrap: auto-bind first user who runs /start
-        config.save_config(allowed_user_id=user_id)
+def is_authorized(user_id):
+    """True only for the paired Telegram user. Never binds anyone: pairing is
+    an explicit step (pairing.redeem via `/start <code>`)."""
+    allowed = config.load_config().get("allowed_user_id")
+    if not allowed or user_id is None:
+        return False
+    try:
+        return int(user_id) == int(allowed)
+    except (TypeError, ValueError):
+        return False
+
+
+def _authorized(update):
+    """The single gate every handler uses. Also requires a private chat: in a
+    group, other members would see approval cards and Baymax's replies."""
+    user = update.effective_user
+    chat = update.effective_chat
+    if user is None or not is_authorized(user.id):
+        return False
+    return chat is None or chat.type == "private"
+
+
+async def _try_pairing(update, context):
+    """Unauthorized /start: accept `/start <code>` while unpaired, else refuse."""
+    user = update.effective_user
+    chat = update.effective_chat
+    if user is None or update.message is None:
+        return False
+    if pairing.is_paired() or (chat is not None and chat.type != "private"):
+        await update.message.reply_text(UNAUTHORIZED_TEXT)
+        return False
+
+    candidate = context.args[0] if getattr(context, "args", None) else ""
+    if pairing.redeem(user.id, candidate):
+        await update.message.reply_text("🔗 Paired! This chat now controls Baymax.")
         return True
-    return user_id == allowed
+
+    # Make sure a valid code exists on the PC for the real owner to read; this
+    # never reveals it here and never rotates a still-valid one.
+    pairing.ensure_code()
+    await update.message.reply_text(
+        UNAUTHORIZED_TEXT + "\nTo pair, send /start <code> using the code shown on your PC."
+    )
+    return False
 
 
 async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Handles /start command."""
-    user = update.effective_user
-    if not is_authorized(user.id):
-        await update.message.reply_text("⛔ Unauthorized. This Baymax companion is private.")
-        return
+    if not _authorized(update):
+        if not await _try_pairing(update, context):
+            return
 
     profile = memory.get_full_profile()
     name = profile.get("name", "Riwano").split()[0]
@@ -75,7 +114,7 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def status_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Handles /status command: reports live active PC sessions."""
-    if not is_authorized(update.effective_user.id):
+    if not _authorized(update):
         return
 
     sessions = status_store.get_sessions()
@@ -106,7 +145,7 @@ async def status_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def projects_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Handles /projects command: lists Riwano's project workspaces."""
-    if not is_authorized(update.effective_user.id):
+    if not _authorized(update):
         return
 
     profile = memory.get_full_profile()
@@ -139,7 +178,7 @@ async def projects_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def fistbump_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Handles /fistbump."""
-    if not is_authorized(update.effective_user.id):
+    if not _authorized(update):
         return
     await update.message.reply_text(
         "*(Baymax gently waddles forward and extends a soft marshmallow fist)*\n\n"
@@ -149,7 +188,7 @@ async def fistbump_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def stretch_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Handles /stretch."""
-    if not is_authorized(update.effective_user.id):
+    if not _authorized(update):
         return
     await update.message.reply_text(
         "*(Baymax blinks slowly and rolls his marshmallow shoulders)*\n\n"
@@ -162,7 +201,7 @@ async def stretch_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def health_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Handles /health: returns live health card."""
-    if not is_authorized(update.effective_user.id):
+    if not _authorized(update):
         return
     card = health_manager.format_summary_card()
     await update.message.reply_text(f"```\n{card}\n```", parse_mode="Markdown")
@@ -170,7 +209,7 @@ async def health_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def water_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Handles /water: logs 1 glass of water."""
-    if not is_authorized(update.effective_user.id):
+    if not _authorized(update):
         return
     health_manager.ergonomics.log_water(1)
     await update.message.reply_text(
@@ -180,58 +219,67 @@ async def water_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Handles inline button clicks for permission approvals."""
+    """Handles inline button clicks for permission approvals.
+
+    Buttons carry a prompt fingerprint (permission_delivery.prompt_fingerprint),
+    not a pid or session id: the click is resolved against the CURRENT pending
+    prompt, so a stale button can't answer a later prompt, and nothing in
+    callback_data is trusted beyond selecting which pending prompt is meant."""
     query = update.callback_query
+    if query is None:
+        return
+    if not _authorized(update):
+        await query.answer("⛔ Unauthorized.", show_alert=True)
+        return
     await query.answer()
 
-    if not is_authorized(query.from_user.id):
-        await query.edit_message_text("⛔ Unauthorized action.")
+    parts = (query.data or "").split(":")
+    if len(parts) != 3 or parts[0] != "perm":
+        return
+    action, fingerprint = parts[1], parts[2]
+    if action not in ("allow", "deny", "explain") or not _FINGERPRINT_RE.match(fingerprint):
         return
 
-    data = query.data or ""
-    parts = data.split(":")
+    session = permission_delivery.find_pending_by_fingerprint(status_store.get_sessions(), fingerprint)
+    original = query.message.text if query.message else ""
 
-    if len(parts) >= 3 and parts[0] == "perm":
-        action = parts[1]  # 'y', 'n', 'explain'
-        target = parts[2]  # shell_pid or session_id
+    if action == "explain":
+        if session is None:
+            await query.message.reply_text("This permission request is no longer pending.")
+            return
+        cmd_text = session.alert_full or session.alert or session.current_tool_detail or "Command details unavailable."
+        explanation_state = {
+            "user_message": f"Explain what this terminal command does in 2 simple sentences: `{cmd_text}`",
+            "task_type": "code",
+            "error_context": None,
+            "fatigue_score": None,
+            "satisfaction_status": "unsatisfied",
+            "response": "",
+            "deactivated": False,
+            "history": [],
+        }
+        res = await asyncio.to_thread(baymax_graph.invoke, explanation_state)
+        await query.message.reply_text(f"🔍 **Baymax Diagnosis:**\n\n{res['response']}")
+        return
 
-        if action in ["y", "n"]:
-            shell_pid = int(target)
-            success = execute_permission_answer(shell_pid, action)
-            action_label = "✅ Approved" if action == "y" else "❌ Denied"
-            time_str = datetime.now().strftime("%H:%M:%S")
+    time_str = datetime.now().strftime("%H:%M:%S")
+    if session is None:
+        await query.edit_message_text(f"{original}\n\n⌛ No longer pending ({time_str}) - nothing sent.")
+        return
 
-            if success:
-                new_text = f"{query.message.text}\n\n**{action_label} by Riwano on mobile ({time_str})**"
-            else:
-                new_text = f"{query.message.text}\n\n⚠️ Failed to deliver command to process PID {shell_pid}."
-
-            await query.edit_message_text(new_text, parse_mode="Markdown")
-
-        elif action == "explain":
-            session_id = target
-            # Find session details
-            sessions = status_store.get_sessions()
-            matched = next((s for s in sessions if s.session_id == session_id), None)
-            cmd_text = matched.alert_full or matched.alert or matched.current_tool_detail if matched else "Command details unavailable."
-
-            explanation_state = {
-                "user_message": f"Explain what this terminal command does in 2 simple sentences: `{cmd_text}`",
-                "task_type": "code",
-                "error_context": None,
-                "fatigue_score": None,
-                "satisfaction_status": "unsatisfied",
-                "response": "",
-                "deactivated": False,
-                "history": [],
-            }
-            res = baymax_graph.invoke(explanation_state)
-            await query.message.reply_text(f"🔍 **Baymax Diagnosis:**\n\n{res['response']}")
+    # deliver() may block for seconds (SendKeys path); keep the bot loop free.
+    result = await asyncio.to_thread(permission_delivery.deliver, session, action)
+    if result.ok:
+        action_label = "✅ Approved" if action == "allow" else "❌ Denied"
+        new_text = f"{original}\n\n{action_label} from mobile ({time_str})"
+    else:
+        new_text = f"{original}\n\n⚠️ Not delivered ({result.status}): {result.detail}"
+    await query.edit_message_text(new_text)
 
 
 async def handle_chat_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Routes incoming text messages through Baymax's LangGraph brain."""
-    if not is_authorized(update.effective_user.id):
+    if not _authorized(update):
         return
 
     user_text = update.message.text
@@ -273,6 +321,11 @@ def create_telegram_app(token: str):
         pool_timeout=15.0,
     )
     app = ApplicationBuilder().token(token).request(request_cfg).build()
+
+    if not pairing.is_paired():
+        # Surface a pairing code in the log / pairing file at startup, so the
+        # owner can pair without first poking the bot.
+        pairing.ensure_code()
 
     app.add_handler(CommandHandler("start", start_command))
     app.add_handler(CommandHandler("status", status_command))

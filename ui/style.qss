@@ -47,6 +47,32 @@ QPushButton#collapseButton:hover {
     color: #ffffff;
 }
 
+QPushButton#openrouterBadge {
+    background-color: rgba(0, 168, 107, 45);
+    border: 1px solid rgba(0, 168, 107, 100);
+    border-radius: 9px;
+    color: #5eead4;
+    font-size: 11px;
+    font-weight: 700;
+    padding: 2px 7px;
+    margin-right: 4px;
+}
+QPushButton#openrouterBadge:hover {
+    background-color: rgba(0, 168, 107, 90);
+    border: 1px solid rgba(0, 168, 107, 180);
+    color: #ffffff;
+}
+QPushButton#openrouterBadge[tier="warn"] {
+    background-color: rgba(250, 204, 21, 40);
+    border: 1px solid rgba(250, 204, 21, 100);
+    color: #fde047;
+}
+QPushButton#openrouterBadge[tier="critical"] {
+    background-color: rgba(239, 68, 68, 50);
+    border: 1px solid rgba(239, 68, 68, 110);
+    color: #fca5a5;
+}
+
 QFrame#sessionRow {
     background-color: rgba(13, 46, 35, 160);
     border: 1px solid rgba(0, 168, 107, 60);

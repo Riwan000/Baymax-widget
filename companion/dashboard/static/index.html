@@ -3,6 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<!-- Replaced per launch by server.py; every /api call must echo it back. -->
+<meta name="baymax-token" content="__BAYMAX_TOKEN__">
 <title>Baymax Mission Control</title>
 <style>
   :root {
@@ -154,8 +157,9 @@
 <script>
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const TOKEN = document.querySelector('meta[name="baymax-token"]').content;
 const api = async (path, opts = {}) => {
-  const r = await fetch(path, { headers: { "Content-Type": "application/json" }, ...opts });
+  const r = await fetch(path, { ...opts, headers: { "Content-Type": "application/json", "X-Baymax-Token": TOKEN, ...(opts.headers || {}) } });
   if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.statusText);
   return r.json();
 };
@@ -226,8 +230,8 @@ function renderSessions(sessions) {
       ${s.task ? `<div class="task" title="${esc(s.task)}">${esc(s.task)}</div>` : ""}
       <div class="meta">${s.current_tool ? `🔧 ${esc(s.current_tool_detail || s.current_tool)}` : ""}${s.model ? ` · ${esc(s.model)}` : ""}${s.context_label ? ` · ${esc(s.context_label)} ctx` : ""}</div>
       ${s.status === "permission" ? `<div class="alert">${esc(s.alert || "Approval required")}</div>
-        <div class="actions"><button class="btn" onclick="decide('${esc(s.id)}','allow')">✅ Approve</button>
-        <button class="btn deny" onclick="decide('${esc(s.id)}','deny')">❌ Deny</button></div>` : ""}
+        <div class="actions"><button class="btn" data-id="${esc(s.id)}" data-prompt="${esc(s.prompt_id)}" data-decision="allow" onclick="decide(this)">✅ Approve</button>
+        <button class="btn deny" data-id="${esc(s.id)}" data-prompt="${esc(s.prompt_id)}" data-decision="deny" onclick="decide(this)">❌ Deny</button></div>` : ""}
     </div>`;
   }).join("");
   tickTimers();
@@ -238,7 +242,8 @@ function tickTimers() {
 }
 
 function connect() {
-  const es = new EventSource("/api/events");
+  // EventSource cannot send headers, so this one route takes the token as a query param.
+  const es = new EventSource(`/api/events?token=${encodeURIComponent(TOKEN)}`);
   es.onopen = () => { $("liveDot").classList.add("on"); $("liveText").textContent = "Live"; };
   es.onmessage = e => {
     const d = JSON.parse(e.data);
@@ -256,8 +261,12 @@ async function setFatigue(n) {
   $("vFatigue").textContent = n <= 4 ? "Healthy flow state. Keep going!" : n <= 7 ? "Moderate strain — 5 min break + water." : "Please step away for 15–20 minutes.";
   toast(`Fatigue ${n}/10 recorded`); loadHealth();
 }
-async function decide(id, decision) {
-  try { await api(`/api/sessions/${encodeURIComponent(id)}/permission`, { method: "POST", body: JSON.stringify({ decision }) }); toast(decision === "allow" ? "Approved ✅" : "Denied ❌"); }
+// Ids travel in data-* attributes, not inside an inline JS string: HTML
+// escaping is decoded before an onclick runs, so a quote in an id would break
+// out of the string. prompt_id pins the click to the prompt that was shown.
+async function decide(btn) {
+  const { id, prompt, decision } = btn.dataset;
+  try { await api(`/api/sessions/${encodeURIComponent(id)}/permission`, { method: "POST", body: JSON.stringify({ decision, prompt_id: prompt }) }); toast(decision === "allow" ? "Approved ✅" : "Denied ❌"); }
   catch (e) { toast("Failed: " + e.message); }
 }
 async function addFact() {

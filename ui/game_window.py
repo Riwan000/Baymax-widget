@@ -22,7 +22,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from PySide6.QtCore import QPoint, QProcess, QRect, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QPoint, QRect, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QColor, QFont, QIcon, QPainter, QPalette, QPixmap
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (
@@ -48,6 +48,7 @@ from PySide6.QtWidgets import (
 )
 
 import status_store
+from ui.permission_relay import deliver_in_background
 from companion.brain import memory
 from companion.dashboard.icon import ensure_icon
 from companion.game.engine import get_game_engine
@@ -55,7 +56,6 @@ from companion.health.sensor import health_manager
 
 WINDOW_STATE_FILE = Path(__file__).resolve().parent.parent / "companion" / "data" / "game_window_state.json"
 SINGLE_INSTANCE_SERVER_NAME = "baymax-game-companion-ipc"
-SEND_PERM_SCRIPT = Path(__file__).resolve().parent.parent / "send_permission.ps1"
 
 GAME_QSS = """
 QWidget {
@@ -294,6 +294,18 @@ class GameWindow(QWidget):
         self.streak_badge.setAlignment(Qt.AlignCenter)
         hud_layout.addWidget(self.streak_badge)
 
+        # OpenRouter Credits Pill
+        self.hud_openrouter_badge = QPushButton("🪙 OpenRouter: ...")
+        self.hud_openrouter_badge.setStyleSheet(
+            "QPushButton { background-color: #1e293b; border: 1px solid #059669; border-radius: 8px; "
+            "padding: 8px 12px; font-size: 13px; font-weight: 800; color: #10b981; } "
+            "QPushButton:hover { background-color: #064e3b; border-color: #10b981; color: #6ee7b7; }"
+        )
+        self.hud_openrouter_badge.setCursor(Qt.PointingHandCursor)
+        self.hud_openrouter_badge.setToolTip("OpenRouter Account Balance (Click to refresh)")
+        self.hud_openrouter_badge.clicked.connect(self._refresh_openrouter_credits)
+        hud_layout.addWidget(self.hud_openrouter_badge)
+
         main_layout.addWidget(hud_frame)
 
         # --- Tabs ---
@@ -427,6 +439,64 @@ class GameWindow(QWidget):
         self.session_count_label.setStyleSheet("font-size: 12px; font-weight: 700; color: #94a3b8;")
         header.addWidget(self.session_count_label)
         layout.addLayout(header)
+
+        # OpenRouter Cloud Credits Card
+        or_card = QFrame()
+        or_card.setStyleSheet("background-color: #1e293b; border: 1px solid #334155; border-radius: 8px; padding: 12px;")
+        or_card_layout = QVBoxLayout(or_card)
+        or_card_layout.setSpacing(8)
+
+        or_hdr = QHBoxLayout()
+        or_title = QLabel("🪙 OPENROUTER CLOUD CREDITS & USAGE")
+        or_title.setStyleSheet("font-size: 12px; font-weight: 800; color: #10b981;")
+        or_hdr.addWidget(or_title)
+        or_hdr.addStretch()
+
+        btn_refresh_or = QPushButton("↻ Refresh")
+        btn_refresh_or.setStyleSheet("padding: 4px 10px; font-size: 11px;")
+        btn_refresh_or.clicked.connect(self._refresh_openrouter_credits)
+        or_hdr.addWidget(btn_refresh_or)
+
+        def _open_or_site():
+            import os
+            try:
+                os.startfile("https://openrouter.ai/credits")
+            except Exception:
+                pass
+
+        btn_portal_or = QPushButton("🌐 OpenRouter.ai")
+        btn_portal_or.setStyleSheet("padding: 4px 10px; font-size: 11px;")
+        btn_portal_or.clicked.connect(_open_or_site)
+        or_hdr.addWidget(btn_portal_or)
+        or_card_layout.addLayout(or_hdr)
+
+        stats_row = QHBoxLayout()
+        stats_row.setSpacing(10)
+
+        def make_stat_box(title, initial_val, color_hex):
+            box = QFrame()
+            box.setStyleSheet("background-color: #0f172a; border-radius: 6px; padding: 8px;")
+            bl = QVBoxLayout(box)
+            bl.setContentsMargins(6, 4, 6, 4)
+            bl.setSpacing(2)
+            t = QLabel(title)
+            t.setStyleSheet("font-size: 10px; font-weight: 700; color: #94a3b8;")
+            v = QLabel(initial_val)
+            v.setStyleSheet(f"font-size: 18px; font-weight: 800; color: {color_hex};")
+            bl.addWidget(t)
+            bl.addWidget(v)
+            return box, v
+
+        box_rem, self.val_or_rem = make_stat_box("REMAINING CREDITS", "...", "#10b981")
+        box_used, self.val_or_used = make_stat_box("TOTAL CONSUMED", "...", "#facc15")
+        box_tot, self.val_or_tot = make_stat_box("TOTAL DEPOSITED", "...", "#38bdf8")
+
+        stats_row.addWidget(box_rem, 1)
+        stats_row.addWidget(box_used, 1)
+        stats_row.addWidget(box_tot, 1)
+        or_card_layout.addLayout(stats_row)
+
+        layout.addWidget(or_card)
 
         self.missions_scroll = QScrollArea()
         self.missions_scroll.setWidgetResizable(True)
@@ -618,6 +688,64 @@ class GameWindow(QWidget):
         self._refresh_missions()
         self._refresh_brain()
         self._refresh_health()
+        self._refresh_openrouter()
+
+    def _refresh_openrouter_credits(self):
+        try:
+            import openrouter_credits
+            self.hud_openrouter_badge.setText("🪙 OpenRouter: ↻ ...")
+            openrouter_credits.get_credits(force=True)
+            QTimer.singleShot(1000, self._refresh_openrouter)
+        except Exception:
+            pass
+
+    def _refresh_openrouter(self):
+        try:
+            import openrouter_credits
+            data = openrouter_credits.get_credits()
+            status = data.get("status")
+            formatted = data.get("formatted", "...")
+            rem = data.get("remaining")
+            used = data.get("total_usage")
+            total = data.get("total_credits")
+            tier = data.get("tier", "normal")
+
+            if status == "ok" and rem is not None:
+                self.hud_openrouter_badge.setText(f"🪙 OpenRouter: {formatted}")
+                if tier == "warn":
+                    self.hud_openrouter_badge.setStyleSheet(
+                        "QPushButton { background-color: #1e293b; border: 1px solid #facc15; border-radius: 8px; "
+                        "padding: 8px 12px; font-size: 13px; font-weight: 800; color: #facc15; } "
+                        "QPushButton:hover { background-color: #713f12; border-color: #fde047; color: #fef08a; }"
+                    )
+                elif tier == "critical":
+                    self.hud_openrouter_badge.setStyleSheet(
+                        "QPushButton { background-color: #1e293b; border: 1px solid #ef4444; border-radius: 8px; "
+                        "padding: 8px 12px; font-size: 13px; font-weight: 800; color: #ef4444; } "
+                        "QPushButton:hover { background-color: #7f1d1d; border-color: #f87171; color: #fca5a5; }"
+                    )
+                else:
+                    self.hud_openrouter_badge.setStyleSheet(
+                        "QPushButton { background-color: #1e293b; border: 1px solid #059669; border-radius: 8px; "
+                        "padding: 8px 12px; font-size: 13px; font-weight: 800; color: #10b981; } "
+                        "QPushButton:hover { background-color: #064e3b; border-color: #10b981; color: #6ee7b7; }"
+                    )
+                if hasattr(self, "val_or_rem"):
+                    self.val_or_rem.setText(openrouter_credits.format_currency(rem))
+                    self.val_or_used.setText(openrouter_credits.format_currency(used))
+                    self.val_or_tot.setText(openrouter_credits.format_currency(total))
+            elif status == "no_key":
+                self.hud_openrouter_badge.setText("🪙 OpenRouter: No Key")
+                if hasattr(self, "val_or_rem"):
+                    self.val_or_rem.setText("No Key")
+                    self.val_or_used.setText("—")
+                    self.val_or_tot.setText("—")
+            elif status == "error":
+                self.hud_openrouter_badge.setText("🪙 OpenRouter: Err")
+                if hasattr(self, "val_or_rem"):
+                    self.val_or_rem.setText("Error")
+        except Exception:
+            pass
 
     def _refresh_hud(self):
         state = self.game.get_state()
@@ -785,18 +913,25 @@ class GameWindow(QWidget):
                 p_box = QFrame()
                 p_box.setStyleSheet("background-color: #0f172a; border: 1px solid #f59e0b; border-radius: 6px; padding: 8px;")
                 pl = QHBoxLayout(p_box)
-                pl.addWidget(QLabel("⚠️ Tool execution requires your approval:"))
+                p_label = QLabel("⚠️ Tool execution requires your approval:")
+                pl.addWidget(p_label)
                 pl.addStretch()
 
                 btn_allow = QPushButton("✅ Approve")
                 btn_allow.setProperty("class", "primary")
-                btn_allow.clicked.connect(lambda _, sess=s: self._deliver_permission(sess, "allow"))
                 pl.addWidget(btn_allow)
 
                 btn_deny = QPushButton("❌ Deny")
                 btn_deny.setProperty("class", "danger")
-                btn_deny.clicked.connect(lambda _, sess=s: self._deliver_permission(sess, "deny"))
                 pl.addWidget(btn_deny)
+
+                controls = (p_label, btn_allow, btn_deny)
+                btn_allow.clicked.connect(
+                    lambda _, sess=s, c=controls: self._deliver_permission(sess, "allow", c)
+                )
+                btn_deny.clicked.connect(
+                    lambda _, sess=s, c=controls: self._deliver_permission(sess, "deny", c)
+                )
 
                 cl.addWidget(p_box)
 
@@ -804,23 +939,29 @@ class GameWindow(QWidget):
 
         self.missions_layout.addStretch()
 
-    def _deliver_permission(self, session, decision):
-        if session.tool == "antigravity":
-            rpath = status_store.STATUS_DIR / f"_perm_response_{session.session_id}.json"
-            rpath.write_text(json.dumps({"decision": decision}), encoding="utf-8")
-        elif SEND_PERM_SCRIPT.exists() and session.shell_pid:
-            QProcess.startDetached(
-                "powershell.exe",
-                [
-                    "-NoProfile",
-                    "-ExecutionPolicy", "Bypass",
-                    "-File", str(SEND_PERM_SCRIPT),
-                    "-ShellPid", str(session.shell_pid),
-                    "-Answer", "y" if decision == "allow" else "n",
-                ],
-            )
-        self.game.add_xp(10, f"Reviewed permission for {session.project}")
-        self.refresh_all()
+    def _deliver_permission(self, session, decision, controls=None):
+        """Delivers via permission_delivery off the GUI thread. XP is only
+        awarded once the answer actually reached the session; a failure is
+        shown on the card and its buttons come back for a retry."""
+        if controls is not None:
+            for widget in controls[1:]:
+                widget.setEnabled(False)
+
+        def _on_done(result):
+            if result.ok:
+                self.game.add_xp(10, f"Reviewed permission for {session.project}")
+                self.refresh_all()
+                return
+            if controls is None:
+                return
+            label, *buttons = controls
+            # Widgets may already be gone if the missions list was rebuilt
+            # while delivery ran; the relay swallows that RuntimeError.
+            label.setText(f"⚠️ Delivery failed ({result.status}): {result.detail}")
+            for widget in buttons:
+                widget.setEnabled(True)
+
+        deliver_in_background(session, decision, _on_done)
 
     def _refresh_brain(self):
         profile = memory.get_full_profile()

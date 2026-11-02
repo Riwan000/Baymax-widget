@@ -10,3 +10,4 @@ config.json
 status/
 companion/outputs/
 companion/data/*.json
+companion/data/telegram_pairing_code.txt

@@ -7,19 +7,16 @@ Each card displays:
   - Full permission message text (word-wrapped)
   - One button per parsed choice token (Allow / Deny / Always / Skip / …)
 
-Claude Code sessions: clicking a button launches send_permission.ps1 which
-focuses the terminal and SendKeys the answer.
-
-Antigravity sessions: clicking a button writes a response file to STATUS_DIR
-which the polling hook reads and returns as its decision.
+Clicking a button hands the raw choice token to permission_delivery (via
+ui/permission_relay, off the GUI thread): Claude Code sessions get the answer
+typed into their terminal by send_permission.ps1; Antigravity sessions get a
+nonce-bound response file the polling hook reads. If delivery fails (terminal
+not found, focus refused), the card says so and re-enables its buttons.
 
 The popup auto-refreshes every second and removes resolved cards (sessions
 that are no longer in 'permission' state). It closes automatically when all
 sessions are resolved.
 """
-
-import json
-from pathlib import Path
 
 from PySide6.QtCore import QPoint, Qt, QTimer
 from PySide6.QtGui import QColor, QFont
@@ -36,8 +33,15 @@ from PySide6.QtWidgets import (
 )
 
 import status_store
+from ui.permission_relay import deliver_in_background
 
-SEND_PERM_SCRIPT = Path(__file__).resolve().parent.parent / "send_permission.ps1"
+FAILURE_MESSAGES = {
+    "FOCUS_DENIED": "Couldn't focus the terminal - answer there or retry.",
+    "NOT_FOUND": "Terminal window not found - answer there.",
+    # Windows Terminal with several Claude tabs: typing could hit the wrong
+    # tab, so the window was only brought forward.
+    "AMBIGUOUS_WINDOW": "Several sessions share that terminal window - it's focused, answer there.",
+}
 
 # Friendly labels for well-known choice tokens
 CHOICE_LABELS = {
@@ -69,10 +73,6 @@ def _choice_label(token):
 
 def _choice_color(token):
     return CHOICE_COLORS.get(token.lower(), "#5eead4")
-
-
-def _perm_response_path(session_id):
-    return status_store.STATUS_DIR / f"_perm_response_{session_id}.json"
 
 
 class PermissionCard(QFrame):
@@ -198,42 +198,37 @@ class PermissionCard(QFrame):
         layout.addLayout(btn_row)
         self._buttons = self.findChildren(QPushButton)
 
+        self._error_label = QLabel("")
+        self._error_label.setWordWrap(True)
+        self._error_label.setFont(QFont("Segoe UI", 8))
+        self._error_label.setStyleSheet("color: #fbbf24;")
+        self._error_label.hide()
+        layout.addWidget(self._error_label)
+
     def _on_choice(self, token):
         if self._resolved:
             return
         self._resolved = True
+        self._error_label.hide()
 
-        # Disable all buttons immediately for visual feedback
+        # Disable all buttons immediately: one click = one delivery attempt.
         for btn in self._buttons:
             btn.setEnabled(False)
 
-        session = self.session
+        deliver_in_background(self.session, token, self._on_delivered)
 
-        if session.tool == "antigravity":
-            # Write response file for the polling hook
-            decision = "allow" if token in ("y", "yes", "allow", "always") else "deny"
-            rpath = _perm_response_path(session.session_id)
-            try:
-                status_store.STATUS_DIR.mkdir(parents=True, exist_ok=True)
-                rpath.write_text(
-                    json.dumps({"decision": decision}), encoding="utf-8"
-                )
-            except OSError:
-                pass
-        else:
-            # Claude Code: send keypress to terminal via PowerShell
-            if session.shell_pid and SEND_PERM_SCRIPT.exists():
-                from PySide6.QtCore import QProcess
-                QProcess.startDetached(
-                    "powershell.exe",
-                    [
-                        "-NoProfile",
-                        "-ExecutionPolicy", "Bypass",
-                        "-File", str(SEND_PERM_SCRIPT),
-                        "-ShellPid", str(session.shell_pid),
-                        "-Answer", token,
-                    ],
-                )
+    def _on_delivered(self, result):
+        if result.ok:
+            return  # card is removed by the popup's refresh once resolved
+        # Let the user retry (or go answer in the terminal) instead of leaving
+        # a card that looks answered while the prompt is still waiting.
+        self._resolved = False
+        for btn in self._buttons:
+            btn.setEnabled(True)
+        message = FAILURE_MESSAGES.get(result.status) or f"Delivery failed: {result.detail}"
+        self._error_label.setText(message)
+        self._error_label.show()
+        self.adjustSize()
 
 
 class PermissionPopup(QWidget):

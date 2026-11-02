@@ -56,3 +56,28 @@ def test_game_window_actions(isolated_game_window):
     # Pet Baymax action
     win._action_pet_baymax()
     assert "Balalala~" in win.game.get_recent_logs()[0]["description"]
+
+
+def test_game_window_openrouter_ui(isolated_game_window, monkeypatch):
+    import openrouter_credits
+    monkeypatch.setattr(
+        openrouter_credits,
+        "get_credits",
+        lambda force=False: {
+            "status": "ok",
+            "remaining": 1.02,
+            "total_credits": 10.0,
+            "total_usage": 8.98,
+            "formatted": "$1.02",
+            "tier": "warn",
+        },
+    )
+    win = isolated_game_window
+    assert hasattr(win, "hud_openrouter_badge")
+    assert hasattr(win, "val_or_rem")
+    win._refresh_openrouter()
+    assert "$1.02" in win.hud_openrouter_badge.text()
+    assert win.val_or_rem.text() == "$1.02"
+    assert win.val_or_used.text() == "$8.98"
+    assert win.val_or_tot.text() == "$10.00"
+

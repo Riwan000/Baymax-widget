@@ -5,39 +5,12 @@ for permission approvals, completed tasks, and warnings.
 """
 
 import asyncio
-from pathlib import Path
-import subprocess
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
+import permission_delivery
 import status_store
 from companion.health.sensor import health_manager
-
-PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
-SEND_PERM_SCRIPT = PROJECT_ROOT / "send_permission.ps1"
-FOCUS_SCRIPT = PROJECT_ROOT / "focus_session.ps1"
-
-
-def execute_permission_answer(shell_pid, answer):
-    """Invokes send_permission.ps1 in the background to inject keystroke to the CLI."""
-    if not SEND_PERM_SCRIPT.exists() or not shell_pid:
-        return False
-
-    try:
-        subprocess.Popen(
-            [
-                "powershell.exe",
-                "-NoProfile",
-                "-ExecutionPolicy", "Bypass",
-                "-File", str(SEND_PERM_SCRIPT),
-                "-ShellPid", str(shell_pid),
-                "-Answer", str(answer),
-            ],
-            creationflags=subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0,
-        )
-        return True
-    except Exception:
-        return False
 
 
 class SessionWatcher:
@@ -106,13 +79,17 @@ class SessionWatcher:
             f"Tap an option below to approve from your phone:"
         )
 
+        # Buttons name the specific pending prompt, not a pid: bot.py resolves
+        # the fingerprint against live state and permission_delivery maps
+        # allow/deny onto whatever tokens this prompt actually accepts.
+        fingerprint = permission_delivery.prompt_fingerprint(session)
         buttons = [
             [
-                InlineKeyboardButton("✅ Approve (y)", callback_data=f"perm:y:{session.shell_pid}"),
-                InlineKeyboardButton("❌ Deny (n)", callback_data=f"perm:n:{session.shell_pid}"),
+                InlineKeyboardButton("✅ Approve", callback_data=f"perm:allow:{fingerprint}"),
+                InlineKeyboardButton("❌ Deny", callback_data=f"perm:deny:{fingerprint}"),
             ],
             [
-                InlineKeyboardButton("🔍 Explain Action", callback_data=f"perm:explain:{session.session_id}"),
+                InlineKeyboardButton("🔍 Explain Action", callback_data=f"perm:explain:{fingerprint}"),
             ],
         ]
         keyboard = InlineKeyboardMarkup(buttons)

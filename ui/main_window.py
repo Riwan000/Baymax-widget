@@ -8,13 +8,16 @@ from PySide6.QtWidgets import (
     QApplication,
     QFrame,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
+    QMenu,
     QPushButton,
     QScrollArea,
     QVBoxLayout,
     QWidget,
 )
 
+import openrouter_credits
 import status_store
 from ui.session_row import SessionRow
 
@@ -59,6 +62,12 @@ def save_window_geometry(geometry):
         WINDOW_STATE_PATH.write_text(json.dumps(geometry), encoding="utf-8")
     except OSError:
         pass
+
+
+def _apply_property(widget, name, value):
+    widget.setProperty(name, value)
+    widget.style().unpolish(widget)
+    widget.style().polish(widget)
 
 
 class DragHeader(QFrame):
@@ -121,6 +130,8 @@ class MainWindow(QWidget):
         self._geometry_save_timer.timeout.connect(self._persist_geometry)
         QApplication.instance().aboutToQuit.connect(self._persist_geometry)
 
+        openrouter_credits.register_listener(self._on_openrouter_updated)
+
         self.refresh()
 
     def _build_ui(self):
@@ -151,6 +162,16 @@ class MainWindow(QWidget):
         header_layout.addWidget(self.count_label)
 
         header_layout.addStretch(1)
+
+        credits_button = QPushButton("🪙 ...")
+        credits_button.setObjectName("openrouterBadge")
+        credits_button.setCursor(Qt.PointingHandCursor)
+        credits_button.setContextMenuPolicy(Qt.CustomContextMenu)
+        credits_button.customContextMenuRequested.connect(self._show_credits_context_menu)
+        credits_button.clicked.connect(self._on_credits_clicked)
+        credits_button.setToolTip("OpenRouter Balance (click to refresh, right-click for options)")
+        self.credits_button = credits_button
+        header_layout.addWidget(credits_button)
 
         collapse_button = QPushButton("▾")
         collapse_button.setObjectName("collapseButton")
@@ -255,7 +276,88 @@ class MainWindow(QWidget):
         needs_permission = any(s.display_status == "permission" for s in sessions)
         self._update_blink_timer(needs_permission)
         self.permission_state_changed.emit(needs_permission)
+        self._update_openrouter_badge()
         QTimer.singleShot(0, self._fit_height_to_content)
+
+    def _on_openrouter_updated(self, _data):
+        QTimer.singleShot(0, self._update_openrouter_badge)
+
+    def _update_openrouter_badge(self):
+        data = openrouter_credits.get_credits()
+        status = data.get("status")
+        formatted = data.get("formatted", "...")
+        tier = data.get("tier", "normal")
+        remaining = data.get("remaining")
+        total = data.get("total_credits")
+        usage = data.get("total_usage")
+
+        if status == "ok" and remaining is not None:
+            self.credits_button.setText(f"🪙 {formatted}")
+            tooltip = (
+                f"OpenRouter Credits: {formatted}\n"
+                f"Remaining: {openrouter_credits.format_currency(remaining)}\n"
+                f"Total Usage: {openrouter_credits.format_currency(usage)}\n"
+                f"Total Purchased: {openrouter_credits.format_currency(total)}\n\n"
+                "Left-click to refresh • Right-click for options"
+            )
+            self.credits_button.setToolTip(tooltip)
+            _apply_property(self.credits_button, "tier", tier)
+            self.credits_button.setVisible(True)
+        elif status == "no_key":
+            self.credits_button.setText("🪙 OpenRouter")
+            self.credits_button.setToolTip("No OpenRouter API key found.\nClick to configure.")
+            _apply_property(self.credits_button, "tier", "warn")
+            self.credits_button.setVisible(True)
+        elif status == "error":
+            self.credits_button.setText("🪙 Error")
+            err_msg = data.get("error", "Failed to fetch credits")
+            self.credits_button.setToolTip(f"OpenRouter error: {err_msg}\nClick to retry.")
+            _apply_property(self.credits_button, "tier", "critical")
+            self.credits_button.setVisible(True)
+        else:
+            self.credits_button.setText("🪙 ...")
+            self.credits_button.setToolTip("Fetching OpenRouter balance...")
+            self.credits_button.setVisible(True)
+
+    def _on_credits_clicked(self):
+        self.credits_button.setText("🪙 ↻ ...")
+        openrouter_credits.get_credits(force=True)
+        QTimer.singleShot(1000, self._update_openrouter_badge)
+
+    def _show_credits_context_menu(self, pos):
+        menu = QMenu(self)
+        menu.setStyleSheet(
+            "QMenu { background-color: #061a14; color: #e2e8f0; border: 1px solid rgba(0, 168, 107, 120); "
+            "border-radius: 6px; padding: 4px; } "
+            "QMenu::item { padding: 6px 14px; border-radius: 4px; } "
+            "QMenu::item:selected { background-color: rgba(0, 168, 107, 60); color: #ffffff; }"
+        )
+        refresh_act = menu.addAction("↻ Refresh Balance")
+        open_act = menu.addAction("🌐 Open OpenRouter Dashboard")
+        menu.addSeparator()
+        key_act = menu.addAction("🔑 Set API Key...")
+
+        action = menu.exec(self.credits_button.mapToGlobal(pos))
+        if action == refresh_act:
+            self._on_credits_clicked()
+        elif action == open_act:
+            import os
+            os.startfile("https://openrouter.ai/credits")
+        elif action == key_act:
+            self._prompt_set_api_key()
+
+    def _prompt_set_api_key(self):
+        curr_key = openrouter_credits.get_api_key()
+        masked = f"{curr_key[:8]}...{curr_key[-4:]}" if len(curr_key) > 12 else ""
+        new_key, ok = QInputDialog.getText(
+            self,
+            "OpenRouter API Key",
+            f"Enter your OpenRouter API key:\n(Current: {masked or 'None'})",
+        )
+        if ok and new_key.strip():
+            openrouter_credits.save_api_key(new_key.strip())
+            openrouter_credits.get_credits(force=True)
+            self._update_openrouter_badge()
 
     def _check_task_completed(self, session):
         """Emits task_completed when a session transitions from running to finished,

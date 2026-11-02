@@ -26,6 +26,7 @@ A lightweight, always-on-top desktop widget and roaming taskbar companion (**Bay
   - Cards auto-dismiss as sessions resolve.
 - **Click to Focus**: Click any session row in the widget to instantly bring its terminal or IDE window to the foreground.
 - **Token & Model Badges**: Clear badges display the active AI model (e.g. `Sonnet 3.7`, `Gemini 2.5 Pro`, `Opus 3.5`), turn token usage, and cumulative context size with multi-tier color alerts (`>100k`, `>150k`, `>200k`).
+- **OpenRouter Balance Tracker**: Real-time cloud credit and money telemetry displaying remaining OpenRouter balance (e.g. `🪙 $1.02`), usage totals, and low-balance alerts across the mini sessions header, game companion HUD, live missions overview, and system tray.
 - **Sound & System Tray Alerts**: Chimes on completed long tasks (>5s) or permission requests. The system tray icon glows green normally and turns red when permission is needed.
 - **Task History**: Automatically appends completed sessions, duration, model, and token telemetry to `history.csv`.
 - **Emerald Theme**: Modern dark-green glassmorphism interface styled in deep spruce (`#061a14`) with malachite accents (`#00a86b`).
@@ -48,6 +49,8 @@ python install.py --all
 ```
 
 *(You can also use `python install.py --claude` or `python install.py --antigravity` to set up hooks individually).*
+
+`requirements.txt` covers both the core UI (PySide6) and the companion features (dashboard, Telegram bridge, Baymax brain). The widget keeps running if a companion feature fails to start, so a missing package shows up only in the log: check `companion/outputs/baymax.log` (rotating, 1 MB x 3) if the dashboard or Telegram bridge doesn't come up.
 
 ### 2. Run
 

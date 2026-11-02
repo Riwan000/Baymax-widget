@@ -41,6 +41,10 @@ class Session:
     alert: str = ""
     alert_full: str = ""          # full permission message (up to 2000 chars)
     alert_choices: list = None    # parsed option tokens e.g. ["y","n","always"]
+    # Antigravity only: nonce of the pending permission request. A response
+    # file must echo it back, so an answer written after the hook timed out
+    # can't silently answer the NEXT gated tool call.
+    perm_request_id: str = ""
 
     tokens_in: int = 0
     tokens_out: int = 0
@@ -107,6 +111,7 @@ def _load_one(path):
         alert=data.get("alert", ""),
         alert_full=data.get("alertFull", ""),
         alert_choices=data.get("alertChoices") or None,
+        perm_request_id=str(data.get("permRequestId") or ""),
 
         tokens_in=int(tokens.get("input") or 0),
         tokens_out=int(tokens.get("output") or 0),

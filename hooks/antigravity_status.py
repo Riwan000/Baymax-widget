@@ -21,6 +21,7 @@ from pathlib import Path
 from datetime import datetime, timezone
 import re
 import csv
+import secrets
 
 # --- Constants & Configuration ---
 TH32CS_SNAPPROCESS = 0x00000002
@@ -31,6 +32,7 @@ MAX_TASK_CHARS = 100
 MAX_ALERT_FULL_CHARS = 2000
 PERM_POLL_INTERVAL = 0.1
 PERM_POLL_TIMEOUT = 30.0
+PERM_STALE_AFTER_SECONDS = 2 * PERM_POLL_TIMEOUT
 
 # Directory paths
 HOOK_DIR = Path(__file__).resolve().parent
@@ -138,6 +140,48 @@ def sanitize_session_id(raw):
     return value or None
 
 
+_RESPONSE = {"sent": False}
+
+
+def respond(obj):
+    """Writes the JSON answer Antigravity reads. main()'s fallback checks the
+    flag, so a handler that already answered is never followed by a second,
+    contradicting answer."""
+    _RESPONSE["sent"] = True
+    print(json.dumps(obj), flush=True)
+
+
+def pre_tool_use_fallback(payload):
+    """Decision for a PreToolUse we could not handle normally (bad payload,
+    missing session id, any exception). Fails CLOSED: only a tool we can
+    positively identify as not gated may fail open. With gating disabled
+    (PERMISSION_GATED_TOOLS empty, the default) nothing is gated, so the
+    original never-lock-Antigravity-out behavior is kept."""
+    if not PERMISSION_GATED_TOOLS:
+        return {"decision": "allow"}
+    try:
+        tool_call = payload.get("toolCall") if isinstance(payload, dict) else None
+        name = tool_call.get("name") if isinstance(tool_call, dict) else None
+        if isinstance(name, str) and name and name not in PERMISSION_GATED_TOOLS:
+            return {"decision": "allow"}
+    except Exception:
+        pass
+    return {"decision": "deny"}
+
+
+def fallback_response(event, payload=None):
+    kind = normalize_event(event)
+    if kind == "pretooluse":
+        return pre_tool_use_fallback(payload)
+    if kind == "preinvocation":
+        return {"injectSteps": []}
+    return {}
+
+
+def normalize_event(event):
+    return re.sub(r"[-_\s]", "", str(event or "")).lower()
+
+
 def read_payload():
     try:
         data = sys.stdin.read(MAX_STDIN_BYTES) if not sys.stdin.isatty() else ""
@@ -154,9 +198,12 @@ def status_path(session_id):
 
 def load_existing(path):
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
+    # A non-object file ([1], "x") would make every later record[...] = ...
+    # raise; treat it as absent and let the caller rebuild the record.
+    return data if isinstance(data, dict) else None
 
 
 def atomic_write(path, record):
@@ -331,11 +378,22 @@ def detect_language_icon(cwd):
     return ""
 
 
-try:
-    import tiktoken
-    _TIKTOKEN_ENCODER = tiktoken.get_encoding("cl100k_base")
-except Exception:
-    _TIKTOKEN_ENCODER = None
+# Loaded on first use, not at import: tiktoken.get_encoding() took ~10s per
+# hook run, and most events (every PreToolUse, including a gated one the user
+# is waiting on) never estimate tokens at all.
+_ENCODER_UNLOADED = object()
+_TIKTOKEN_ENCODER = _ENCODER_UNLOADED
+
+
+def _get_encoder():
+    global _TIKTOKEN_ENCODER
+    if _TIKTOKEN_ENCODER is _ENCODER_UNLOADED:
+        try:
+            import tiktoken
+            _TIKTOKEN_ENCODER = tiktoken.get_encoding("cl100k_base")
+        except Exception:
+            _TIKTOKEN_ENCODER = None
+    return _TIKTOKEN_ENCODER
 
 
 def estimate_tokens(text):
@@ -343,9 +401,10 @@ def estimate_tokens(text):
     if not text:
         return 0
     s = str(text)
-    if _TIKTOKEN_ENCODER is not None:
+    encoder = _get_encoder()
+    if encoder is not None:
         try:
-            return len(_TIKTOKEN_ENCODER.encode(s, disallowed_special=()))
+            return len(encoder.encode(s, disallowed_special=()))
         except Exception:
             pass
     return max(1, len(s) // 4)
@@ -580,7 +639,7 @@ def handle_pre_invocation(session_id, cwd, payload, shell_pid):
 
     atomic_write(path, record)
     spawn_widget()
-    print(json.dumps({"injectSteps": []}), flush=True)
+    respond({"injectSteps": []})
 
 
 # Tools that require explicit user approval via popup before running.
@@ -591,43 +650,94 @@ else:
     PERMISSION_GATED_TOOLS = set()
 
 
-def _perm_response_path(session_id):
-    """Path where the widget writes the user's decision for a permission request."""
-    return STATUS_DIR / f"_perm_response_{session_id}.json"
+def _perm_response_path(session_id, request_id):
+    """Where the widget writes the user's decision for ONE permission request.
+    Keyed by request id as well as session, so concurrent gated calls in one
+    session never consume each other's answers."""
+    return STATUS_DIR / f"_perm_response_{session_id}_{request_id}.json"
 
 
-def _wait_for_perm_response(session_id):
-    """Polls for a response file written by the widget popup."""
-    rpath = _perm_response_path(session_id)
+def _new_perm_request_id():
+    return secrets.token_hex(16)
+
+
+def _discard_perm_response(session_id, request_id):
+    try:
+        _perm_response_path(session_id, request_id).unlink(missing_ok=True)
+    except Exception:
+        pass
+
+
+def _sweep_stale_perm_responses(session_id, now=None):
+    """Deletes answers that arrived after their request timed out. They can't
+    answer anything (no future request reuses a random id), this just keeps
+    them from piling up. Only files older than any live request can be."""
+    now = time.time() if now is None else now
+    try:
+        for leftover in STATUS_DIR.glob(f"_perm_response_{session_id}_*"):
+            try:
+                if now - leftover.stat().st_mtime > PERM_STALE_AFTER_SECONDS:
+                    leftover.unlink(missing_ok=True)
+            except OSError:
+                pass
+    except Exception:
+        pass
+
+
+def _claim_perm_response(session_id, request_id):
+    """Atomically takes ownership of the response file, or returns None.
+
+    Renaming before reading (instead of read-then-unlink) means a valid
+    answer the widget writes while we inspect a bad one lands in a fresh
+    file we pick up next poll, rather than being deleted unread."""
+    rpath = _perm_response_path(session_id, request_id)
+    claim = rpath.with_name(f"{rpath.name}.claim{os.getpid()}")
+    try:
+        os.replace(rpath, claim)
+    except OSError:
+        return None
+    try:
+        return json.loads(claim.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    finally:
+        try:
+            claim.unlink(missing_ok=True)
+        except Exception:
+            pass
+
+
+def _wait_for_perm_response(session_id, request_id):
+    """Polls for the widget's answer to THIS request. Anything that isn't a
+    dict echoing our requestId - a response to an earlier request that timed
+    out, a malformed file - is consumed and ignored, never treated as an
+    answer. Only an exact "allow" approves; everything else denies."""
     deadline = time.time() + PERM_POLL_TIMEOUT
     while time.time() < deadline:
-        try:
-            data = json.loads(rpath.read_text(encoding="utf-8"))
-            decision = str(data.get("decision", "deny")).lower()
-            if decision == "block":
-                decision = "deny"
-            try:
-                rpath.unlink(missing_ok=True)
-            except Exception:
-                pass
-            return decision if decision in ("allow", "deny") else "deny"
-        except (OSError, ValueError):
-            pass
+        data = _claim_perm_response(session_id, request_id)
+        if isinstance(data, dict) and data.get("requestId") == request_id:
+            return "allow" if str(data.get("decision", "")).lower() == "allow" else "deny"
         time.sleep(PERM_POLL_INTERVAL)
     return "deny"
 
 
-def handle_pre_tool_use(session_id, cwd, payload, shell_pid):
-    path, record = load_or_create(session_id, cwd, time.time(), shell_pid, tool="antigravity")
-    tool_call = payload.get("toolCall") or {}
-    tool_name = tool_call.get("name") or ""
-    tool_args = tool_call.get("args") or {}
-
-    if tool_name in PERMISSION_GATED_TOOLS:
+def _handle_gated_tool(path, record, session_id, tool_name, tool_args):
+    """Holds a gated tool until the user answers in the widget. Fails CLOSED:
+    main()'s catch-all fallback answers "allow" (Antigravity must never be
+    locked out by a hook bug), which for a gated tool would mean running it
+    unapproved - so every failure in here becomes a deny instead."""
+    decision = "deny"
+    request_id = ""
+    try:
         detail = truncate(describe_tool_use(tool_name, tool_args))
         full_desc = f"Tool: {tool_name}"
         if detail and detail != f"Using {tool_name}":
             full_desc = f"{full_desc} — {detail}"
+
+        request_id = _new_perm_request_id()
+        # Answers to earlier, timed-out requests can't match this request's
+        # file name or nonce; sweep the old ones so they don't accumulate.
+        _sweep_stale_perm_responses(session_id)
 
         record["status"] = "permission"
         record["currentTool"] = tool_name
@@ -636,18 +746,42 @@ def handle_pre_tool_use(session_id, cwd, payload, shell_pid):
         record["alertFull"] = full[:MAX_ALERT_FULL_CHARS]
         record["alertChoices"] = ["allow", "deny"]
         record["alert"] = truncate(full_desc)
+        record["permRequestId"] = request_id
         atomic_write(path, record)
 
-        decision = _wait_for_perm_response(session_id)
+        decision = _wait_for_perm_response(session_id, request_id)
+    except Exception:
+        decision = "deny"
 
+    try:
         record["status"] = "running"
         record["alert"] = ""
         record["alertFull"] = ""
         record["alertChoices"] = []
+        record["permRequestId"] = ""
         record["updatedAt"] = time.time()
         atomic_write(path, record)
+        _discard_perm_response(session_id, request_id)
+    except Exception:
+        pass
 
-        print(json.dumps({"decision": decision}), flush=True)
+    respond({"decision": decision})
+
+
+def handle_pre_tool_use(session_id, cwd, payload, shell_pid):
+    path, record = load_or_create(session_id, cwd, time.time(), shell_pid, tool="antigravity")
+    tool_call = payload.get("toolCall") or {}
+    tool_name = tool_call.get("name") or ""
+    tool_args = tool_call.get("args") or {}
+
+    if PERMISSION_GATED_TOOLS and not (isinstance(tool_name, str) and tool_name):
+        # Gating is on and we can't tell which tool this is: it might be a
+        # gated one, so it must not run unapproved.
+        respond({"decision": "deny"})
+        return
+
+    if tool_name in PERMISSION_GATED_TOOLS:
+        _handle_gated_tool(path, record, session_id, tool_name, tool_args)
         return
 
     # Non-gated tool: track status and allow immediately
@@ -655,7 +789,7 @@ def handle_pre_tool_use(session_id, cwd, payload, shell_pid):
     record["currentTool"] = tool_name
     record["currentToolDetail"] = truncate(describe_tool_use(tool_name, tool_args))
     atomic_write(path, record)
-    print(json.dumps({"decision": "allow"}), flush=True)
+    respond({"decision": "allow"})
 
 
 def handle_post_tool_use(session_id, cwd, payload, shell_pid):
@@ -665,7 +799,7 @@ def handle_post_tool_use(session_id, cwd, payload, shell_pid):
         record["updatedAt"] = time.time()
         record["shellPid"] = shell_pid
         atomic_write(path, record)
-    print(json.dumps({}), flush=True)
+    respond({})
 
 
 def handle_stop(session_id, cwd, payload, shell_pid):
@@ -700,66 +834,70 @@ def handle_stop(session_id, cwd, payload, shell_pid):
 
     append_to_history(record, tool="antigravity")
     atomic_write(path, record)
-    print(json.dumps({"decision": "allow"}), flush=True)
+    respond({"decision": "allow"})
 
 
 HANDLERS = {
-    "pre-invocation": handle_pre_invocation,
-    "PreInvocation": handle_pre_invocation,
-    "pre-tool-use": handle_pre_tool_use,
-    "PreToolUse": handle_pre_tool_use,
-    "post-tool-use": handle_post_tool_use,
-    "PostToolUse": handle_post_tool_use,
+    "preinvocation": handle_pre_invocation,
+    "pretooluse": handle_pre_tool_use,
+    "posttooluse": handle_post_tool_use,
     "stop": handle_stop,
-    "Stop": handle_stop,
 }
 
 
-def main():
-    event = sys.argv[1] if len(sys.argv) > 1 else ""
-    handler = HANDLERS.get(event)
-    if handler is None:
-        if event.lower() in ("pre-tool-use", "pretooluse"):
-            print(json.dumps({"decision": "allow"}), flush=True)
-        elif event.lower() in ("pre-invocation", "preinvocation"):
-            print(json.dumps({"injectSteps": []}), flush=True)
-        else:
-            print(json.dumps({}), flush=True)
-        return
+def _clean_cwd(payload):
+    workspace_paths = payload.get("workspacePaths")
+    candidates = []
+    if isinstance(workspace_paths, list) and workspace_paths:
+        candidates.append(workspace_paths[0])
+    candidates.append(payload.get("cwd"))
+    for candidate in candidates:
+        if isinstance(candidate, str) and candidate:
+            return candidate
+    return os.getcwd()
 
-    payload = read_payload()
-    session_id = sanitize_session_id(
-        payload.get("conversationId") or payload.get("sessionId")
-    )
-    if not session_id:
-        if event.lower() in ("pre-tool-use", "pretooluse"):
-            print(json.dumps({"decision": "allow"}), flush=True)
-        elif event.lower() in ("pre-invocation", "preinvocation"):
-            print(json.dumps({"injectSteps": []}), flush=True)
-        else:
-            print(json.dumps({}), flush=True)
-        return
 
-    workspace_paths = payload.get("workspacePaths") or []
-    cwd = workspace_paths[0] if workspace_paths else (payload.get("cwd") or os.getcwd())
-    shell_pid = find_stable_ancestor_pid(os.getppid())
+def main(event=None):
+    """Every path ends in exactly one respond(). Errors anywhere answer with
+    fallback_response(), which denies a PreToolUse that is (or might be)
+    gated - an exception must never turn into an approval."""
+    event = event if event is not None else (sys.argv[1] if len(sys.argv) > 1 else "")
+    payload = {}
+    _RESPONSE["sent"] = False
+    try:
+        # Event names are normalized ("pre-tool-use", "PreToolUse",
+        # "pretooluse" all match): an unrecognized spelling of PreToolUse
+        # used to skip the gate entirely and answer "allow".
+        handler = HANDLERS.get(normalize_event(event))
+        if handler is None:
+            respond(fallback_response(event))
+            return
 
-    handler(session_id, cwd, payload, shell_pid)
+        payload = read_payload()
+        if not isinstance(payload, dict):
+            payload = {}
+        session_id = sanitize_session_id(
+            str(payload.get("conversationId") or payload.get("sessionId") or "")
+        )
+        if not session_id:
+            respond(fallback_response(event, payload))
+            return
+
+        shell_pid = find_stable_ancestor_pid(os.getppid())
+        handler(session_id, _clean_cwd(payload), payload, shell_pid)
+    except Exception:
+        pass
+    finally:
+        try:
+            if not _RESPONSE["sent"]:
+                respond(fallback_response(event, payload))
+        except Exception:
+            pass
 
 
 if __name__ == "__main__":
-    event = sys.argv[1] if len(sys.argv) > 1 else ""
     try:
         main()
     except Exception:
-        # Fallback ensures Antigravity is NEVER locked out if an unexpected error occurs
-        try:
-            if event.lower() in ("pre-tool-use", "pretooluse"):
-                print(json.dumps({"decision": "allow"}), flush=True)
-            elif event.lower() in ("pre-invocation", "preinvocation"):
-                print(json.dumps({"injectSteps": []}), flush=True)
-            else:
-                print(json.dumps({}), flush=True)
-        except Exception:
-            pass
+        pass
     sys.exit(0)

@@ -2,8 +2,18 @@
 
 Runs inside the always-on widget daemon (app.py) on a background thread, so it
 shares the same live health_manager instance as the tray, avatar and Telegram
-bot. Binds to 127.0.0.1 only: the API can approve tool calls, so it must never
-be reachable from the network without authentication.
+bot. The API can approve tool calls - i.e. run arbitrary commands on this
+machine - so binding to 127.0.0.1 is not enough on its own: any web page the
+user visits can still send requests to localhost, and DNS rebinding lets a
+hostile page read the responses. LocalOnlyGuard therefore enforces, on every
+request:
+  - a Host allow-list (127.0.0.1:<port>, localhost:<port>), which is what
+    defeats DNS rebinding (the browser sends the attacker's hostname);
+  - a per-launch random token on every route except / and /api/ping, sent as
+    the X-Baymax-Token header (or ?token= for /api/events only, because
+    EventSource cannot set headers). It reaches the real UI by being injected
+    into index.html, which only a correct-Host request can load;
+  - for state-changing methods, a present Origin header must be ours.
 
 Endpoints:
     GET  /                              Mission Control UI
@@ -23,31 +33,51 @@ Endpoints:
 
 import asyncio
 import csv
+import hmac
 from collections import OrderedDict
 from datetime import datetime, timedelta
 import json
 import os
 from pathlib import Path
-import subprocess
+import secrets
 import sys
 import threading
+from urllib.parse import parse_qs
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
+import permission_delivery
 import status_store
 from companion.brain import memory
 from companion.dashboard import DEFAULT_PORT
 from companion.health.sensor import health_manager
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
-SEND_PERM_SCRIPT = PROJECT_ROOT / "send_permission.ps1"
 SSE_INTERVAL_SECONDS = 1.0
+
+TOKEN_HEADER = "x-baymax-token"
+TOKEN_QUERY_PARAM = "token"
+TOKEN_PLACEHOLDER = "__BAYMAX_TOKEN__"
+# Deny by default: everything needs the token except these exact paths. The
+# index has to be reachable to hand the token out; ping lets app_window.py (a
+# separate process with no token) probe liveness and returns nothing private.
+TOKEN_EXEMPT_PATHS = frozenset({"/", "/api/ping"})
+QUERY_TOKEN_PATHS = frozenset({"/api/events"})
+SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+INDEX_SECURITY_HEADERS = {
+    "Cache-Control": "no-store",
+    # The page carries the token and approve buttons: no framing (clickjacking)
+    # and no Referer leaking it anywhere.
+    "X-Frame-Options": "DENY",
+    "Content-Security-Policy": "frame-ancestors 'none'",
+    "Referrer-Policy": "no-referrer",
+}
 
 
 class FatigueIn(BaseModel):
@@ -56,6 +86,10 @@ class FatigueIn(BaseModel):
 
 class PermissionIn(BaseModel):
     decision: str
+    # Fingerprint of the exact prompt the page showed (session_to_dict's
+    # prompt_id). Without it a stale page would approve whatever prompt is
+    # pending in that session NOW, not the one the user read.
+    prompt_id: str = Field(default="", max_length=64)
 
 
 class FactIn(BaseModel):
@@ -76,6 +110,7 @@ def session_to_dict(s):
         "current_tool": s.current_tool,
         "current_tool_detail": s.current_tool_detail,
         "alert": s.alert_full or s.alert,
+        "prompt_id": permission_delivery.prompt_fingerprint(s) if s.status == "permission" else "",
         "model": status_store.short_model_label(s.model) if s.model else "",
         "context_tokens": s.context_tokens,
         "context_label": status_store.format_tokens(s.context_tokens) if s.context_tokens else "",
@@ -100,10 +135,16 @@ def get_health_payload():
 
 
 def get_snapshot():
+    try:
+        import openrouter_credits
+        openrouter_data = openrouter_credits.get_credits()
+    except Exception:
+        openrouter_data = {}
     return {
         "time": datetime.now().isoformat(timespec="seconds"),
         "sessions": get_sessions_payload(),
         "vitals": health_manager.get_health_summary(),
+        "openrouter": openrouter_data,
     }
 
 
@@ -143,35 +184,98 @@ def read_history_daily(days=14, csv_path=None):
     return {"daily": list(buckets.values()), "top_projects": [{"project": p, "prompts": n} for p, n in top]}
 
 
-def send_permission(session, decision):
-    """Delivers an approve/deny decision the same way the desktop popup does."""
-    if session.tool == "antigravity":
-        rpath = status_store.STATUS_DIR / f"_perm_response_{session.session_id}.json"
-        rpath.write_text(json.dumps({"decision": decision}), encoding="utf-8")
-        return True
+# --- Request guard -----------------------------------------------------------
 
-    if not SEND_PERM_SCRIPT.exists() or not session.shell_pid:
-        return False
-    subprocess.Popen(
-        [
-            "powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
-            "-File", str(SEND_PERM_SCRIPT),
-            "-ShellPid", str(session.shell_pid),
-            "-Answer", "y" if decision == "allow" else "n",
-        ],
-        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-    )
-    return True
+def allowed_hosts(port):
+    hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
+    if port == 80:
+        hosts |= {"127.0.0.1", "localhost"}
+    return frozenset(hosts)
+
+
+def allowed_origins(port):
+    return frozenset(f"http://{h}" for h in allowed_hosts(port))
+
+
+class LocalOnlyGuard:
+    """Pure ASGI middleware (not BaseHTTPMiddleware, which buffers and breaks
+    the SSE stream's disconnect handling). See the module docstring for why
+    each check exists."""
+
+    def __init__(self, app, port, token):
+        self.app = app
+        self.hosts = allowed_hosts(port)
+        self.origins = allowed_origins(port)
+        self.token = token.encode("utf-8")
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "lifespan":
+            await self.app(scope, receive, send)
+            return
+        if scope["type"] != "http":
+            # No websocket routes exist; refuse rather than pass unguarded.
+            if scope["type"] == "websocket":
+                await send({"type": "websocket.close", "code": 1008})
+            return
+
+        rejection = self.check(scope)
+        if rejection is not None:
+            status, detail = rejection
+            await JSONResponse({"detail": detail}, status_code=status)(scope, receive, send)
+            return
+        await self.app(scope, receive, send)
+
+    def check(self, scope):
+        headers = {}
+        for raw_name, raw_value in scope.get("headers") or []:
+            headers.setdefault(raw_name.decode("latin-1").lower(), []).append(
+                raw_value.decode("latin-1")
+            )
+
+        hosts = headers.get("host", [])
+        if len(hosts) != 1 or hosts[0].strip().lower() not in self.hosts:
+            return 403, "forbidden host"
+
+        origins = headers.get("origin", [])
+        if scope.get("method", "GET").upper() not in SAFE_METHODS and origins:
+            if len(origins) != 1 or origins[0].strip().lower() not in self.origins:
+                return 403, "forbidden origin"
+
+        path = scope.get("path", "")
+        if path in TOKEN_EXEMPT_PATHS:
+            return None
+        supplied = headers.get(TOKEN_HEADER, [""])[0]
+        if not supplied and path in QUERY_TOKEN_PATHS:
+            query = parse_qs((scope.get("query_string") or b"").decode("latin-1"))
+            supplied = (query.get(TOKEN_QUERY_PARAM) or [""])[0]
+        if not supplied or not hmac.compare_digest(supplied.encode("utf-8"), self.token):
+            return 401, "missing or invalid token"
+        return None
+
+
+def render_index(token):
+    html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+    return html.replace(TOKEN_PLACEHOLDER, token)
 
 
 # --- App ---------------------------------------------------------------------
 
-def create_app():
-    app = FastAPI(title="Baymax Mission Control", docs_url=None, redoc_url=None)
+def create_app(port=None, token=None):
+    """`token` defaults to a fresh random value per launch; it is never
+    persisted, so a leaked one dies with the process. Exposed on app.state
+    for tests and in-process callers."""
+    port = port or get_port()
+    token = token or secrets.token_urlsafe(32)
+    app = FastAPI(
+        title="Baymax Mission Control", docs_url=None, redoc_url=None, openapi_url=None
+    )
+    app.state.port = port
+    app.state.token = token
+    app.add_middleware(LocalOnlyGuard, port=port, token=token)
 
     @app.get("/")
     def index():
-        return FileResponse(STATIC_DIR / "index.html", headers={"Cache-Control": "no-store"})
+        return HTMLResponse(render_index(token), headers=INDEX_SECURITY_HEADERS)
 
     @app.get("/api/ping")
     def ping():
@@ -218,8 +322,16 @@ def create_app():
     def sessions():
         return get_sessions_payload()
 
+    @app.get("/api/openrouter")
+    def openrouter():
+        try:
+            import openrouter_credits
+            return openrouter_credits.get_credits()
+        except Exception as e:
+            return {"status": "error", "error": str(e)}
+
     @app.post("/api/sessions/{session_id}/permission")
-    def permission(session_id: str, body: PermissionIn):
+    async def permission(session_id: str, body: PermissionIn):
         decision = body.decision.lower()
         if decision not in ("allow", "deny"):
             raise HTTPException(400, "decision must be 'allow' or 'deny'")
@@ -228,8 +340,14 @@ def create_app():
             raise HTTPException(404, "session not found")
         if session.display_status != "permission":
             raise HTTPException(409, "session is not waiting for permission")
-        if not send_permission(session, decision):
-            raise HTTPException(500, "could not deliver decision")
+        current = permission_delivery.prompt_fingerprint(session)
+        if not body.prompt_id or not hmac.compare_digest(body.prompt_id.encode("utf-8"), current.encode("utf-8")):
+            raise HTTPException(409, "this prompt is no longer pending - refresh and review the new one")
+        # deliver() can block for seconds on the SendKeys path; keep it off
+        # the event loop so the SSE stream and other requests stay live.
+        result = await asyncio.to_thread(permission_delivery.deliver, session, decision)
+        if not result.ok:
+            raise HTTPException(502, f"could not deliver decision: {result.status}: {result.detail}")
         return {"ok": True, "decision": decision}
 
     @app.get("/api/memory")
@@ -288,7 +406,7 @@ def start_in_thread(port=None, log=None):
         try:
             memory.init_db()
             config = uvicorn.Config(
-                create_app(),
+                create_app(port=port),
                 host="127.0.0.1",
                 port=port,
                 log_config=None,  # pythonw has no stdout; default logging would crash
@@ -315,4 +433,4 @@ if __name__ == "__main__":
     import uvicorn
 
     memory.init_db()
-    uvicorn.run(create_app(), host="127.0.0.1", port=get_port())
+    uvicorn.run(create_app(port=get_port()), host="127.0.0.1", port=get_port())

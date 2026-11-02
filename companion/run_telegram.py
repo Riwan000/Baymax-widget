@@ -13,7 +13,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from companion.telegram_bridge import config
+from companion.telegram_bridge import config, pairing
 from companion.telegram_bridge.bot import create_telegram_app
 from companion.telegram_bridge.watcher import SessionWatcher
 
@@ -56,7 +56,10 @@ async def main_async(token, allowed_user_id):
     if allowed_user_id:
         print(f"  Security: Locked to Telegram User ID: {allowed_user_id}")
     else:
-        print("  Security: Send /start from your phone to lock Baymax to your account!")
+        pairing.ensure_code()
+        print("  Security: NOT PAIRED - the bot answers no one until you pair.")
+        print(f"  Open {pairing.PAIRING_FILE} and send its /start <code> line")
+        print(f"  to the bot from your phone (single use, expires in {pairing.PAIRING_TTL_SECONDS // 60} min).")
     print("=" * 65 + "\n")
 
     # Start session watcher task if target user is known
@@ -71,7 +74,7 @@ async def main_async(token, allowed_user_id):
     try:
         # Keep alive
         while True:
-            # If allowed_user_id was just bound on /start, start watcher dynamically
+            # If pairing (/start <code>) just bound a user, start the watcher dynamically
             if watcher_task is None:
                 updated_cfg = config.load_config()
                 new_id = updated_cfg.get("allowed_user_id")

@@ -13,6 +13,11 @@ from companion.dashboard.server import create_app
 from companion.health.sensor import health_manager
 
 
+TEST_PORT = 8765
+TEST_TOKEN = "test-token-for-dashboard"
+BASE_URL = f"http://127.0.0.1:{TEST_PORT}"
+
+
 @pytest.fixture
 def test_env(tmp_path, monkeypatch):
     """Provides isolated SQLite, status directory, and history CSV for dashboard tests."""
@@ -27,9 +32,13 @@ def test_env(tmp_path, monkeypatch):
     test_history_csv = tmp_path / "history.csv"
     monkeypatch.setattr(status_store, "HISTORY_CSV_PATH", test_history_csv)
 
-    app = create_app()
-    client = TestClient(app)
+    app = create_app(port=TEST_PORT, token=TEST_TOKEN)
+    # The guard rejects any Host but 127.0.0.1/localhost:<port> and any /api
+    # call without the per-launch token, so the default client speaks as the
+    # legit Mission Control page would.
+    client = TestClient(app, base_url=BASE_URL, headers={"X-Baymax-Token": TEST_TOKEN})
     return {
+        "app": app,
         "client": client,
         "db": temp_db,
         "status_dir": test_status_dir,
@@ -172,20 +181,27 @@ def test_permission_endpoint(test_env):
         "currentTool": "run_command",
         "currentToolDetail": "pytest tests/",
         "alert": "Permission required",
+        "alertChoices": ["allow", "deny"],
+        "permRequestId": "a1a1a1a1a1a1a1a1",
         "updatedAt": time.time(),
     }
     session_file.write_text(json.dumps(session_data), encoding="utf-8")
 
-    # Send allow permission
-    r_allow = client.post("/api/sessions/perm_test_123/permission", json={"decision": "allow"})
+    # Send allow permission, bound to the prompt the page showed
+    shown = next(s for s in client.get("/api/sessions").json() if s["id"] == "perm_test_123")
+    r_allow = client.post(
+        "/api/sessions/perm_test_123/permission",
+        json={"decision": "allow", "prompt_id": shown["prompt_id"]},
+    )
     assert r_allow.status_code == 200
     assert r_allow.json() == {"ok": True, "decision": "allow"}
 
     # Verify response file was written to status directory
-    resp_file = status_dir / "_perm_response_perm_test_123.json"
+    resp_file = status_dir / "_perm_response_perm_test_123_a1a1a1a1a1a1a1a1.json"
     assert resp_file.exists()
     resp_content = json.loads(resp_file.read_text(encoding="utf-8"))
     assert resp_content["decision"] == "allow"
+    assert resp_content["requestId"] == "a1a1a1a1a1a1a1a1"
 
 
 def test_history_aggregation(test_env):
@@ -230,3 +246,194 @@ def test_history_aggregation(test_env):
     assert today_bucket["prompts"] == 2
     assert today_bucket["minutes"] == 3.0
     assert today_bucket["tokens"] == 1800
+
+
+def test_openrouter_endpoint(test_env, monkeypatch):
+    import openrouter_credits
+    monkeypatch.setattr(
+        openrouter_credits,
+        "get_credits",
+        lambda force=False: {
+            "status": "ok",
+            "remaining": 1.02,
+            "total_credits": 10.0,
+            "total_usage": 8.98,
+            "formatted": "$1.02",
+            "tier": "warn",
+        },
+    )
+    client = test_env["client"]
+    r = client.get("/api/openrouter")
+    assert r.status_code == 200
+    data = r.json()
+    assert data["status"] == "ok"
+    assert data["formatted"] == "$1.02"
+
+    # Verify snapshot also includes openrouter data
+    r_snap = client.get("/api/snapshot")
+    assert r_snap.status_code == 200
+    snap = r_snap.json()
+    assert "openrouter" in snap
+    assert snap["openrouter"]["formatted"] == "$1.02"
+
+
+
+# --- Request guard: Host allow-list, per-launch token, Origin check ----------
+
+def test_index_injects_token_and_forbids_framing(test_env):
+    r = test_env["client"].get("/")
+    assert r.status_code == 200
+    assert TEST_TOKEN in r.text
+    assert "__BAYMAX_TOKEN__" not in r.text
+    assert r.headers["x-frame-options"] == "DENY"
+    assert "frame-ancestors 'none'" in r.headers["content-security-policy"]
+
+
+@pytest.mark.parametrize("host", [
+    "evil.example:8765",        # DNS rebinding: attacker hostname -> 127.0.0.1
+    "127.0.0.1:9999",           # wrong port
+    "127.0.0.1",                # port missing
+    "localhost.evil.example:8765",
+])
+def test_rejects_foreign_host_even_for_index(test_env, host):
+    client = test_env["client"]
+    for path in ("/", "/api/ping", "/api/snapshot"):
+        r = client.get(path, headers={"Host": host})
+        assert r.status_code == 403
+        assert TEST_TOKEN not in r.text
+
+
+def test_localhost_host_is_allowed(test_env):
+    r = test_env["client"].get("/api/snapshot", headers={"Host": f"localhost:{TEST_PORT}"})
+    assert r.status_code == 200
+
+
+def test_api_requires_token(test_env):
+    anonymous = TestClient(test_env["app"], base_url=BASE_URL)
+    assert anonymous.get("/api/ping").status_code == 200  # liveness probe stays open
+    for method, path in (
+        ("GET", "/api/snapshot"),
+        ("GET", "/api/sessions"),
+        ("GET", "/api/events"),
+        ("GET", "/api/memory"),
+        ("GET", "/api/openrouter"),
+        ("POST", "/api/health/water"),
+        ("POST", "/api/sessions/x/permission"),
+        ("DELETE", "/api/memory/facts/1"),
+        ("GET", "/docs"),
+        ("GET", "/openapi.json"),
+    ):
+        assert anonymous.request(method, path).status_code == 401, path
+        wrong = anonymous.request(method, path, headers={"X-Baymax-Token": "nope"})
+        assert wrong.status_code == 401, path
+
+
+def test_query_token_only_accepted_for_event_stream(test_env):
+    anonymous = TestClient(test_env["app"], base_url=BASE_URL)
+    assert anonymous.get(f"/api/snapshot?token={TEST_TOKEN}").status_code == 401
+    assert anonymous.get("/api/events?token=wrong").status_code == 401
+
+    # A correct query token on /api/events passes the guard (checked directly:
+    # the stream itself never ends under TestClient).
+    from companion.dashboard.server import LocalOnlyGuard
+    guard = LocalOnlyGuard(None, TEST_PORT, TEST_TOKEN)
+    scope = {
+        "type": "http",
+        "method": "GET",
+        "path": "/api/events",
+        "query_string": f"token={TEST_TOKEN}".encode(),
+        "headers": [(b"host", f"127.0.0.1:{TEST_PORT}".encode())],
+    }
+    assert guard.check(scope) is None
+
+
+def test_rejects_duplicate_host_headers():
+    from companion.dashboard.server import LocalOnlyGuard
+    guard = LocalOnlyGuard(None, TEST_PORT, TEST_TOKEN)
+    scope = {
+        "type": "http",
+        "method": "GET",
+        "path": "/",
+        "headers": [(b"host", f"127.0.0.1:{TEST_PORT}".encode()), (b"host", b"evil.example")],
+    }
+    assert guard.check(scope)[0] == 403
+
+
+def test_rejects_foreign_origin_on_state_change(test_env):
+    client = test_env["client"]
+    for origin in ("http://evil.example", "null", f"http://127.0.0.1:{TEST_PORT}.evil.example"):
+        r = client.post("/api/health/water", headers={"Origin": origin})
+        assert r.status_code == 403, origin
+        r = client.post("/api/sessions/s1/permission", json={"decision": "allow"}, headers={"Origin": origin})
+        assert r.status_code == 403, origin
+    # Same-origin requests from the real page are fine.
+    ok = client.post("/api/health/water", headers={"Origin": BASE_URL})
+    assert ok.status_code == 200
+
+
+def test_legit_flow_approves_antigravity_prompt(test_env):
+    client = test_env["client"]
+    status_dir = test_env["status_dir"]
+    (status_dir / "agy.json").write_text(json.dumps({
+        "sessionId": "agy-1",
+        "tool": "antigravity",
+        "status": "permission",
+        "project": "widget",
+        "alertChoices": ["allow", "deny"],
+        "permRequestId": "1111111111111111",
+        "updatedAt": time.time(),
+    }), encoding="utf-8")
+
+    page = client.get("/")
+    assert TEST_TOKEN in page.text
+    shown = next(s for s in client.get("/api/sessions").json() if s["id"] == "agy-1")
+    r = client.post(
+        "/api/sessions/agy-1/permission",
+        json={"decision": "deny", "prompt_id": shown["prompt_id"]},
+        headers={"Origin": BASE_URL},
+    )
+    assert r.status_code == 200
+    written = json.loads((status_dir / "_perm_response_agy-1_1111111111111111.json").read_text(encoding="utf-8"))
+    assert written == {"decision": "deny", "requestId": "1111111111111111"}
+
+
+def test_permission_reports_delivery_failure(test_env, monkeypatch):
+    import permission_delivery
+    status_dir = test_env["status_dir"]
+    (status_dir / "cc.json").write_text(json.dumps({
+        "sessionId": "cc-1",
+        "tool": "claude",
+        "status": "permission",
+        "project": "widget",
+        "shellPid": 4242,
+        "updatedAt": time.time(),
+    }), encoding="utf-8")
+    monkeypatch.setattr(
+        permission_delivery, "_send_keys_to_terminal",
+        lambda session, token: permission_delivery._result("FOCUS_DENIED", "no focus", token),
+    )
+    client = test_env["client"]
+    shown = next(s for s in client.get("/api/sessions").json() if s["id"] == "cc-1")
+    r = client.post("/api/sessions/cc-1/permission", json={"decision": "allow", "prompt_id": shown["prompt_id"]})
+    assert r.status_code == 502
+    assert "FOCUS_DENIED" in r.json()["detail"]
+
+
+def test_stale_page_cannot_approve_newer_prompt(test_env):
+    client = test_env["client"]
+    status_dir = test_env["status_dir"]
+    record = {
+        "sessionId": "agy-2", "tool": "antigravity", "status": "permission",
+        "project": "widget", "alertChoices": ["allow", "deny"],
+        "permRequestId": "b" * 16, "updatedAt": time.time(),
+    }
+    (status_dir / "agy2.json").write_text(json.dumps(record), encoding="utf-8")
+    stale = next(s for s in client.get("/api/sessions").json() if s["id"] == "agy-2")["prompt_id"]
+
+    record["permRequestId"] = "c" * 16  # the old prompt timed out, a new one is pending
+    (status_dir / "agy2.json").write_text(json.dumps(record), encoding="utf-8")
+
+    for body in ({"decision": "allow", "prompt_id": stale}, {"decision": "allow"}):
+        r = client.post("/api/sessions/agy-2/permission", json=body)
+        assert r.status_code == 409
+    assert not list(status_dir.glob("_perm_response_*"))
