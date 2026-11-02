@@ -11,11 +11,11 @@ A lightweight, always-on-top desktop widget and roaming taskbar companion (**Bay
 ## Features
 
 - **Live Multi-Tool Tracking**: Monitor active sessions across **Claude Code** and **Google Antigravity** side-by-side with official source logos, elapsed turn time, and real-time status (*running*, *thinking*, *editing*, *idle*, *done*, or *waiting for permission*).
-- **Tool Personality Tags**: Dynamic verbs and icons reflect what each session is actively doing (`âœï¸ Editing`, `âš¡ Running`, `ðŸ“– Reading`, `ðŸ” Searching`, `ðŸ§  Thinking`, `ðŸ’¤ Idle`, `âœ… Done`).
+- **Tool Personality Tags**: Dynamic verbs and icons reflect what each session is actively doing (`✏️ Editing`, `⚡ Running`, `📖 Reading`, `🔍 Searching`, `🧠 Thinking`, `💤 Idle`, `✅ Done`).
 - **Baymax Desktop Companion**: An animated companion roaming your taskbar with signature Big Hero 6 mechanics:
-  - **Normal / Waddling Mode**: Classic marshmallow-white inflatable body with subtle arm sways, bouncy waddle, and iconic `( â€¢â€”â€¢ )` face.
+  - **Normal / Waddling Mode**: Classic marshmallow-white inflatable body with subtle arm sways, bouncy waddle, and iconic `( •—• )` face.
   - **Working Mode**: Sweeping vertical emerald and white code scan beam while AI tools are running.
-  - **Alert Mode**: Suits up in Malachite & Spruce superhero mech armor with jet thrusters, wing flames, and glowing white HUD visor eyes `( â€¢â€”â€¢ )` when permission is needed.
+  - **Alert Mode**: Suits up in Malachite & Spruce superhero mech armor with jet thrusters, wing flames, and glowing white HUD visor eyes `( •—• )` when permission is needed.
   - **Recharge Station**: Returns to his charging bay box and deflates to sleep with animated power level bars and floating `z`s when all sessions are idle. Inflates out upon new prompts.
   - **Clean Matte Speech Bubble**: Deep spruce `#061a14` card with malachite border and downward pointer, showing active task icons and rotating multi-task preview.
 - **1-Click Permission Popup**: When any session needs approval (e.g. `git push`, bash commands, gated tools), click Baymax to open an interactive floating card directly on your desktop:
@@ -27,7 +27,7 @@ A lightweight, always-on-top desktop widget and roaming taskbar companion (**Bay
 - **Mission Control & Telegram**: The same approvals are available from the local Mission Control dashboard and, once paired, from Telegram buttons on your phone.
 - **Click to Focus**: Click any session row in the widget to instantly bring its terminal or IDE window to the foreground.
 - **Token & Model Badges**: Clear badges display the active AI model (e.g. `Sonnet 3.7`, `Gemini 2.5 Pro`, `Opus 3.5`), turn token usage, and cumulative context size with multi-tier color alerts (`>100k`, `>150k`, `>200k`).
-- **OpenRouter Balance Tracker**: Real-time cloud credit and money telemetry displaying remaining OpenRouter balance (e.g. `ðŸª™ $1.02`), usage totals, and low-balance alerts across the mini sessions header, game companion HUD, live missions overview, and system tray.
+- **OpenRouter Balance Tracker**: Real-time cloud credit and money telemetry displaying remaining OpenRouter balance (e.g. `🪙 $1.02`), usage totals, and low-balance alerts across the mini sessions header, game companion HUD, live missions overview, and system tray.
 - **Sound & System Tray Alerts**: Chimes on completed long tasks (>5s) or permission requests. The system tray icon glows green normally and turns red when permission is needed.
 - **Task History**: Automatically appends completed sessions, duration, model, and token telemetry to `history.csv`.
 - **Emerald Theme**: Modern dark-green glassmorphism interface styled in deep spruce (`#061a14`) with malachite accents (`#00a86b`).
@@ -82,8 +82,8 @@ Because a failed companion feature doesn't stop the widget, its only trace is th
 - **Drag Baymax**: Move him anywhere along your taskbar across multiple monitors with automatic taskbar edge snapping.
 - **Click a Session**: Brings that session's terminal or IDE window straight to the foreground.
 - **Header Controls**:
-  - `â–¾` / `â–¸`: Collapse the window to just the title bar, or expand it back.
-  - `â€”`: Hide the window to the system tray.
+  - `▾` / `▸`: Collapse the window to just the title bar, or expand it back.
+  - `—`: Hide the window to the system tray.
 - **System Tray Icon**:
   - Left-click tray icon to show or hide the widget.
   - Right-click tray icon to toggle **Avatar Mode** on/off, **Clear finished** sessions, or **Quit**.
