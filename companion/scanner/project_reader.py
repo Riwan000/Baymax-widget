@@ -1,7 +1,7 @@
 """Deep Project Reader for Baymax.
 
-Scans any directory/repo (full path, relative path, or project name in Claude_space)
-and extracts:
+Scans any directory/repo (full path, relative path, or project name inside a
+configured workspace) and extracts:
 - Project purpose & summary (from README.md / package.json)
 - Tech stack (dependencies, languages, frameworks)
 - Directory layout & entry points
@@ -19,29 +19,23 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+from companion import config as user_config
 from companion.brain import memory
 from companion.scanner import dev_dna
 
 
-WORKSPACE_ROOTS = [
-    Path("c:/Users/LEGION/Desktop/Claude_space"),
-    Path("C:/Users/LEGION/Desktop/Projects"),
-    Path("C:/Users/LEGION/Desktop/new-things"),
-    Path("C:/Users/LEGION/Desktop/research paper"),
-]
+def get_workspace_roots():
+    """Returns configured workspace root Paths from companion.config."""
+    return list(user_config.get_workspace_roots().values())
 
 
-ROOT_ALIASES = {
-    "projects": Path("C:/Users/LEGION/Desktop/Projects"),
-    "project": Path("C:/Users/LEGION/Desktop/Projects"),
-    "new-things": Path("C:/Users/LEGION/Desktop/new-things"),
-    "new things": Path("C:/Users/LEGION/Desktop/new-things"),
-    "research paper": Path("C:/Users/LEGION/Desktop/research paper"),
-    "research papers": Path("C:/Users/LEGION/Desktop/research paper"),
-    "papers": Path("C:/Users/LEGION/Desktop/research paper"),
-    "claude space": Path("c:/Users/LEGION/Desktop/Claude_space"),
-    "claude_space": Path("c:/Users/LEGION/Desktop/Claude_space"),
-}
+def get_root_aliases():
+    """Maps lowercase workspace labels and folder names to their Paths."""
+    aliases = {}
+    for label, root in user_config.get_workspace_roots().items():
+        aliases[label.lower()] = root
+        aliases[root.name.lower()] = root
+    return aliases
 
 
 def clean_target_query(raw_target):
@@ -55,25 +49,29 @@ def clean_target_query(raw_target):
 
 def resolve_project_path(target):
     """Resolves target into an absolute Path object.
-    Supports full path, relative path, root aliases, or folder name in any registered workspace root."""
+    Supports full path, relative path, root aliases, or folder name in any configured workspace root."""
     target_clean = clean_target_query(target)
+    root_aliases = get_root_aliases()
+    workspace_roots = get_workspace_roots()
 
     # Check root aliases first
     target_lower = target_clean.lower()
-    if target_lower in ROOT_ALIASES:
-        return ROOT_ALIASES[target_lower].resolve()
+    if target_lower in root_aliases:
+        alias_path = root_aliases[target_lower]
+        if alias_path.exists() and alias_path.is_dir():
+            return alias_path.resolve()
 
-    p = Path(target_clean)
+    p = Path(target_clean).expanduser()
     if p.exists() and p.is_dir():
         return p.resolve()
 
     # Check raw target as path directly
-    raw_p = Path(str(target).strip().strip('"').strip("'"))
+    raw_p = Path(str(target).strip().strip('"').strip("'")).expanduser()
     if raw_p.exists() and raw_p.is_dir():
         return raw_p.resolve()
 
-    # Check across all workspace roots
-    for root in WORKSPACE_ROOTS:
+    # Check across all configured workspace roots
+    for root in workspace_roots:
         candidate = root / target_clean
         if candidate.exists() and candidate.is_dir():
             return candidate.resolve()
@@ -154,13 +152,17 @@ def read_project(target_path):
     project_name = project_dir.name
     memory.init_db()
 
-    # Check if this is a root collection directory (e.g. Desktop\Projects)
-    is_root = any(project_dir.resolve() == r.resolve() for r in WORKSPACE_ROOTS) or project_name.lower() in ["projects", "new-things", "research paper", "claude_space"]
+    # Check if this is a configured workspace root directory
+    workspace_roots = get_workspace_roots()
+    is_root = any(
+        r.exists() and project_dir.resolve() == r.resolve()
+        for r in workspace_roots
+    )
     if is_root:
         sub_items = [d.name for d in sorted(project_dir.iterdir()) if not d.name.startswith(".")]
         summary_fact = f"Workspace root '{project_name}' contains {len(sub_items)} items: {', '.join(sub_items[:20])}."
         memory.add_user_fact("projects", summary_fact, source=f"scan:{project_name}")
-        memory.set_profile_value(f"workspace_{project_name.lower()}", ", ".join(sub_items))
+        memory.set_profile_value(user_config.workspace_profile_key(project_name), ", ".join(sub_items))
         return {
             "name": project_name,
             "is_root": True,
@@ -219,7 +221,7 @@ def main():
         print("Usage: python project_reader.py <path_or_project_name>")
         print("Examples:")
         print("  python project_reader.py widget")
-        print("  python project_reader.py c:/Users/LEGION/Desktop/Claude_space/career-ops")
+        print("  python project_reader.py C:/path/to/my-project")
         sys.exit(1)
 
     target = sys.argv[1]

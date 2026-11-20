@@ -6,18 +6,22 @@ Includes auto-fallback to OpenRouter free models if enabled.
 """
 
 import json
+import os
 from typing import Any, Dict, List, Optional
 import urllib.error
 import urllib.request
 
-OLLAMA_BASE_URL = "http://localhost:11434"
+OLLAMA_BASE_URL = (
+    os.environ.get("OLLAMA_BASE_URL")
+    or os.environ.get("OLLAMA_HOST")
+    or "http://localhost:11434"
+).rstrip("/")
 
-# Defaults mapped to models already installed in local Ollama
-# Using llama3.1:8b for both chat and code ensures ultra-fast responses without
-# model swapping in VRAM. deepseek-r1:latest is available for deep reasoning.
-DEFAULT_CHAT_MODEL = "llama3.1:8b"
-DEFAULT_CODE_MODEL = "llama3.1:8b"
-DEEP_REASONING_MODEL = "deepseek-r1:latest"
+# Defaults for local Ollama; override with BAYMAX_CHAT_MODEL / BAYMAX_CODE_MODEL.
+# Using the same model for chat and code avoids model swapping in VRAM by default.
+DEFAULT_CHAT_MODEL = os.environ.get("BAYMAX_CHAT_MODEL", "llama3.1:8b")
+DEFAULT_CODE_MODEL = os.environ.get("BAYMAX_CODE_MODEL", DEFAULT_CHAT_MODEL)
+DEEP_REASONING_MODEL = os.environ.get("BAYMAX_REASONING_MODEL", "deepseek-r1:latest")
 DEFAULT_TIMEOUT = 180
 
 

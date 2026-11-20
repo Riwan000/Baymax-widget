@@ -31,6 +31,7 @@ if str(PROJECT_ROOT) not in sys.path:
 
 import permission_delivery
 import status_store
+from companion import config as user_config
 from companion.brain import memory
 from companion.brain.graph import baymax_graph
 from companion.health.sensor import health_manager
@@ -93,18 +94,19 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
 
     profile = memory.get_full_profile()
-    name = profile.get("name", "Riwano").split()[0]
+    name = user_config.get_first_name(profile)
+    machine = user_config.get_machine_name(profile)
 
     msg = (
         f"Hello {name}! I am **Baymax**, your personal developer healthcare and coding companion.\n\n"
         f"📱 **Mobile Link Active:**\n"
-        f"I am connected to your Lenovo Legion. Whenever Claude Code or Antigravity "
+        f"I am connected to {machine}. Whenever Claude Code or Antigravity "
         f"requests permission or finishes a task, I will ping you here with 1-tap approval buttons.\n\n"
         f"💡 **Available Commands:**\n"
         f"• `/health` — Developer vitals (focus streak, sleep, breaks)\n"
         f"• `/water` — Log a glass of water\n"
         f"• `/status` — View live coding sessions on your PC\n"
-        f"• `/projects` — View your 57 registered projects\n"
+        f"• `/projects` — View your registered workspace projects\n"
         f"• `/stretch` — 60-second ergonomic posture check\n"
         f"• `/fistbump` — Fist bump! 👊\n\n"
         f"You can also chat with me naturally about any code or project anytime!"
@@ -119,8 +121,9 @@ async def status_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     sessions = status_store.get_sessions()
     if not sessions:
+        name = user_config.get_first_name(memory.get_full_profile())
         await update.message.reply_text(
-            "💤 **No active sessions right now, Riwano.**\n"
+            f"💤 **No active sessions right now, {name}.**\n"
             "Your PC is currently idle. I am in recharge mode.",
             parse_mode="Markdown",
         )
@@ -144,36 +147,32 @@ async def status_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def projects_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Handles /projects command: lists Riwano's project workspaces."""
+    """Handles /projects command: lists configured project workspaces."""
     if not _authorized(update):
         return
 
     profile = memory.get_full_profile()
-    lines = ["📁 **Your Registered Workspaces:**\n"]
+    ws_entries = [(k, v) for k, v in sorted(profile.items()) if k.startswith("workspace_") and v]
+    if not ws_entries:
+        await update.message.reply_text(
+            "📁 **No registered workspaces yet.**\n"
+            "Configure `workspaces` in `companion/data/config.json` (or `BAYMAX_WORKSPACES`) and run a scan.",
+            parse_mode="Markdown",
+        )
+        return
 
-    if "workspace_main_projects" in profile:
-        items = profile["workspace_main_projects"].split(", ")
-        lines.append(f"**Main Projects ({len(items)} items):**")
+    lines = ["📁 **Your Registered Workspaces:**\n"]
+    for key, val in ws_entries:
+        label = user_config.format_workspace_label(key)
+        items = [p for p in val.split(", ") if p]
+        lines.append(f"**{label} ({len(items)} items):**")
         for p in items[:12]:
             lines.append(f"• `{p}`")
         if len(items) > 12:
             lines.append(f"• _...and {len(items) - 12} more_")
         lines.append("")
 
-    if "workspace_new_things" in profile:
-        items = profile["workspace_new_things"].split(", ")
-        lines.append(f"**New Things ({len(items)} items):**")
-        for p in items:
-            lines.append(f"• `{p}`")
-        lines.append("")
-
-    if "workspace_research_papers" in profile:
-        items = profile["workspace_research_papers"].split(", ")
-        lines.append(f"**Research Papers ({len(items)} items):**")
-        for p in items:
-            lines.append(f"• `{p}`")
-
-    await update.message.reply_text("\n".join(lines), parse_mode="Markdown")
+    await update.message.reply_text("\n".join(lines).rstrip(), parse_mode="Markdown")
 
 
 async def fistbump_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -190,9 +189,10 @@ async def stretch_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Handles /stretch."""
     if not _authorized(update):
         return
+    name = user_config.get_first_name(memory.get_full_profile())
     await update.message.reply_text(
         "*(Baymax blinks slowly and rolls his marshmallow shoulders)*\n\n"
-        "Quick 60-second health check, Riwano:\n"
+        f"Quick 60-second health check, {name}:\n"
         "1. Roll your shoulders backward 5 times to release cervical spine tension.\n"
         "2. Look at an object 20 feet away for 20 seconds to relax your eye muscles.\n"
         "3. Drink a glass of water."
@@ -310,7 +310,7 @@ async def handle_chat_message(update: Update, context: ContextTypes.DEFAULT_TYPE
     # Run query through LangGraph
     loop = asyncio.get_running_loop()
     result = await loop.run_in_executor(None, baymax_graph.invoke, state)
-    reply_text = result.get("response", "I am processing your request, Riwano.")
+    reply_text = result.get("response", "I am processing your request.")
 
     await update.message.reply_text(reply_text)
 

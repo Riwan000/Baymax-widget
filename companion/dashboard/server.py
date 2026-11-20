@@ -373,16 +373,14 @@ def create_app(port=None, token=None):
 
     @app.get("/api/memory")
     def memory_view():
+        from companion import config as user_config
+
         profile = memory.get_full_profile()
         workspaces = {}
-        for key, label in (
-            ("workspace_main_projects", "Projects"),
-            ("workspace_claude_space", "Claude_space"),
-            ("workspace_new_things", "new-things"),
-            ("workspace_research_papers", "research paper"),
-        ):
-            if profile.get(key):
-                workspaces[label] = [p for p in profile[key].split(", ") if p]
+        for key, val in sorted(profile.items()):
+            if key.startswith("workspace_") and val:
+                label = user_config.format_workspace_label(key)
+                workspaces[label] = [p for p in val.split(", ") if p]
         hidden = {k for k in profile if k.startswith("workspace_") or k == "last_active_timestamp"}
         return {
             "dna": memory.get_dev_dna_profile(),

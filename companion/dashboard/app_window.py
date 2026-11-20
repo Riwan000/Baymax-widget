@@ -31,7 +31,7 @@ from companion.dashboard.server import get_port
 from companion.dashboard.icon import ensure_icon, make_baymax_pixmap
 
 INSTANCE_KEY = "baymax-mission-control"
-APP_ID = "Riwano.Baymax.MissionControl"
+APP_ID = "Baymax.AI.MissionControl"
 
 
 def server_alive(port, timeout=0.6):

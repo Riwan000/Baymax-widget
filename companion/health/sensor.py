@@ -116,7 +116,7 @@ class CircadianTracker:
                     return (
                         f"🌙 Late-Night Guard: It is {now.strftime('%I:%M %p')}. "
                         "Executive prefrontal cortex function is compromised past 1:30 AM. "
-                        "Nothing good is ever committed after 2 AM. Please get some rest, Riwano."
+                        "Nothing good is ever committed after 2 AM. Please get some rest."
                     )
 
         return None

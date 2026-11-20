@@ -11,13 +11,14 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
+from companion import config as user_config
 from companion.brain import llm, memory, persona
 from companion.brain.graph import is_satisfaction_phrase, triage_node
 from companion.health.sensor import health_manager
 from companion.scanner import project_reader
 
 
-def handle_shortcut(cmd):
+def handle_shortcut(cmd, name="Developer"):
     """Handles instant interactive slash shortcuts."""
     cmd = cmd.lower().strip()
     if cmd in ["/fistbump", "/fist"]:
@@ -27,7 +28,7 @@ def handle_shortcut(cmd):
         return True
     if cmd in ["/stretch", "/posture"]:
         print("\nBaymax: *(Baymax blinks slowly and rolls his marshmallow shoulders)*")
-        print("        Quick 60-second health check, Riwano:")
+        print(f"        Quick 60-second health check, {name}:")
         print("        1. Roll your shoulders backward 5 times to release cervical tension.")
         print("        2. Look at an object 20 feet away for 20 seconds to relax your eye muscles.")
         print("        3. Take a slow, deep breath.\n")
@@ -47,22 +48,16 @@ def handle_shortcut(cmd):
         print("\n" + "=" * 60)
         print("  REGISTERED WORKSPACE PROJECTS")
         print("=" * 60)
-        if "workspace_main_projects" in profile:
-            print("\n[Main Projects (Desktop\\Projects)]")
-            for i, p in enumerate(profile["workspace_main_projects"].split(", "), 1):
-                print(f"  {i}. {p}")
-        if "workspace_claude_space" in profile:
-            print("\n[Claude Space Projects (Desktop\\Claude_space)]")
-            for i, p in enumerate(profile["workspace_claude_space"].split(", "), 1):
-                print(f"  {i}. {p}")
-        if "workspace_new_things" in profile:
-            print("\n[New Things & Experiments (Desktop\\new-things)]")
-            for i, p in enumerate(profile["workspace_new_things"].split(", "), 1):
-                print(f"  {i}. {p}")
-        if "workspace_research_papers" in profile:
-            print("\n[Research Papers (Desktop\\research paper)]")
-            for i, p in enumerate(profile["workspace_research_papers"].split(", "), 1):
-                print(f"  {i}. {p}")
+        ws_entries = [(k, v) for k, v in sorted(profile.items()) if k.startswith("workspace_") and v]
+        if not ws_entries:
+            print("\n  No workspaces scanned yet. Configure `workspaces` in")
+            print("  companion/data/config.json (or BAYMAX_WORKSPACES) and run /scan <path>.")
+        else:
+            for key, val in ws_entries:
+                label = user_config.format_workspace_label(key)
+                print(f"\n[{label}]")
+                for i, p in enumerate(val.split(", "), 1):
+                    print(f"  {i}. {p}")
         print("=" * 60 + "\n")
         return True
     return False
@@ -71,7 +66,7 @@ def handle_shortcut(cmd):
 def main():
     print("\n" + "=" * 65)
     print("  BAYMAX — Personal Developer Healthcare & Coding Companion")
-    print("  Local Model: Ollama (llama3.1:8b) | Streaming Active")
+    print(f"  Local Model: Ollama ({llm.DEFAULT_CHAT_MODEL}) | Streaming Active")
     print("  Shortcuts: /health | /water | /stretch | /fistbump | /projects | exit")
     print("=" * 65 + "\n")
 
@@ -79,7 +74,7 @@ def main():
 
     # Initial friendly greeting
     profile = memory.get_full_profile()
-    name = profile.get("name", "Riwano").split()[0]
+    name = user_config.get_first_name(profile)
     initial_greet = f"Hey {name}! I am online and ready to assist you. What are we building or debugging today?"
     print(f"Baymax: {initial_greet}\n")
     history.append({"role": "assistant", "content": initial_greet})
@@ -93,14 +88,14 @@ def main():
         try:
             user_input = input("You > ").strip()
         except (KeyboardInterrupt, EOFError):
-            print("\nBaymax: Deactivating. Goodbye Riwano! 💤")
+            print(f"\nBaymax: Deactivating. Goodbye {name}! 💤")
             break
 
         if not user_input:
             continue
 
         if user_input.lower() in ["exit", "quit", "q"]:
-            print("\nBaymax: Goodbye Riwano! Please remember to hydrate and rest. 💤\n")
+            print(f"\nBaymax: Goodbye {name}! Please remember to hydrate and rest. 💤\n")
             break
 
         if user_input.lower() in ["/clear", "clear"]:
@@ -109,7 +104,7 @@ def main():
             continue
 
         # Handle instant shortcuts
-        if handle_shortcut(user_input):
+        if handle_shortcut(user_input, name=name):
             continue
 
         # Check for movie deactivation
@@ -172,8 +167,8 @@ def main():
 
         if task_type == "health" and fatigue_score is not None:
             sys_prompt += (
-                f"\n\nNOTE: Riwano just rated his fatigue as {fatigue_score}/10. "
-                f"DO NOT ask for his fatigue score again. Acknowledge {fatigue_score}/10 in 1-2 warm sentences."
+                f"\n\nNOTE: {name} just rated their fatigue as {fatigue_score}/10. "
+                f"DO NOT ask for their fatigue score again. Acknowledge {fatigue_score}/10 in 1-2 warm sentences."
             )
 
         # Stream response token by token in real-time

@@ -31,14 +31,25 @@ def load_config():
 
 
 def save_config(bot_token=None, allowed_user_id=None):
-    """Saves updated credentials to companion/data/config.json."""
+    """Saves updated credentials to companion/data/config.json, preserving other keys."""
     CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
+    existing = {}
+    if CONFIG_FILE.exists():
+        try:
+            loaded = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                existing = loaded
+        except Exception:
+            pass
+
     current = load_config()
+    existing["bot_token"] = current["bot_token"]
+    existing["allowed_user_id"] = current["allowed_user_id"]
 
     if bot_token is not None:
-        current["bot_token"] = bot_token.strip()
+        existing["bot_token"] = bot_token.strip()
     if allowed_user_id is not None:
-        current["allowed_user_id"] = int(allowed_user_id)
+        existing["allowed_user_id"] = int(allowed_user_id)
 
-    CONFIG_FILE.write_text(json.dumps(current, indent=2), encoding="utf-8")
-    return current
+    CONFIG_FILE.write_text(json.dumps(existing, indent=2), encoding="utf-8")
+    return existing

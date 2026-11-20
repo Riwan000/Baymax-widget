@@ -1,11 +1,11 @@
 """Omniscient Developer Profiler for Baymax.
 
-Extracts complete context about Riwano:
-1. Git identity (name, email)
-2. Hardware & specs (NVIDIA RTX 4060, Intel CPU, Windows 11, Lenovo Legion)
+Extracts local context about the developer:
+1. Git identity (name, email) and configured display name
+2. Hardware & specs (OS, CPU, hostname, NVIDIA GPU if present)
 3. Installed CLI dev tools (Docker, Node, Python, Cursor, VS Code, Git, Ollama)
-4. Projects ecosystem (in Claude_space)
-5. Historical session telemetry (11,000+ turns in history.csv, peak hours, habits)
+4. Configured workspace directories (from companion/data/config.json or BAYMAX_WORKSPACES)
+5. Historical session telemetry (history.csv, peak hours, habits)
 """
 
 from collections import Counter
@@ -16,6 +16,7 @@ import platform
 import shutil
 import subprocess
 
+from companion import config as user_config
 from companion.brain import memory
 
 
@@ -63,26 +64,20 @@ def get_installed_tools():
     return installed
 
 
-WORKSPACE_ROOTS = {
-    "Claude Space": Path("c:/Users/LEGION/Desktop/Claude_space"),
-    "Main Projects": Path("C:/Users/LEGION/Desktop/Projects"),
-    "New Things": Path("C:/Users/LEGION/Desktop/new-things"),
-    "Research Papers": Path("C:/Users/LEGION/Desktop/research paper"),
-}
-
-
-def scan_all_workspaces():
-    """Scans all registered workspace roots for projects and research papers."""
+def scan_all_workspaces(workspace_roots=None):
+    """Scans all configured workspace roots for projects and files."""
+    roots = workspace_roots if workspace_roots is not None else user_config.get_workspace_roots()
     results = {}
-    for label, root in WORKSPACE_ROOTS.items():
+    for label, root in roots.items():
+        root = Path(root)
         if not root.exists():
             continue
         items = []
         for item in sorted(root.iterdir()):
             if item.name.startswith("."):
                 continue
-            # For research papers, allow pdfs and dirs. For project folders, only dirs.
-            if label == "Research Papers":
+            # Include files as well as directories for paper/doc folders
+            if "paper" in label.lower() or "doc" in label.lower():
                 items.append(item.name)
             elif item.is_dir():
                 items.append(item.name)
@@ -115,11 +110,11 @@ def analyze_history_csv(history_path):
                 ts = row.get("timestamp")
                 if ts:
                     try:
-                        # Parse ISO timestamp (e.g. 2026-09-10T10:29:10.364605+00:00)
-                        # Offset by +5:30 (user's local timezone)
+                        # Convert ISO timestamp to the machine's local timezone
                         dt = datetime.fromisoformat(ts)
-                        local_hour = (dt.hour + 5 + (1 if dt.minute + 30 >= 60 else 0)) % 24
-                        hour_counter[local_hour] += 1
+                        if dt.tzinfo is not None:
+                            dt = dt.astimezone()
+                        hour_counter[dt.hour] += 1
                     except Exception:
                         pass
     except Exception:
@@ -141,26 +136,30 @@ def run_full_omni_scan(history_csv_path="history.csv"):
     """Executes the full omniscient profile scan and writes everything to SQLite."""
     memory.init_db()
 
-    # 1. Git Identity
+    # 1. Identity (config / git / OS fallback)
     git = get_git_info()
-    name = git.get("name", "Riwano Fariz")
+    name = user_config.get_user_name(profile=git)
     email = git.get("email", "")
     memory.set_profile_value("name", name)
     if email:
         memory.set_profile_value("email", email)
-    memory.add_user_fact("identity", f"User's name is {name}", source="git")
+    memory.add_user_fact("identity", f"User's name is {name}", source="git" if git.get("name") else "system")
     if email:
         memory.add_user_fact("identity", f"User's email is {email}", source="git")
 
     # 2. Hardware
     hw = get_hardware_info()
-    memory.set_profile_value("os", hw.get("os", "Windows 11"))
+    memory.set_profile_value("os", hw.get("os", f"{platform.system()} {platform.release()}"))
     memory.add_user_fact("hardware", f"Operating System: {hw.get('os')}", source="system")
 
-    gpu = hw.get("gpu", "NVIDIA GeForce RTX 4060 Laptop GPU")
-    memory.set_profile_value("gpu", gpu)
-    memory.add_user_fact("hardware", f"Dedicated GPU: {gpu}", source="system")
-    memory.add_user_fact("hardware", "Laptop model: Lenovo Legion", source="system")
+    hostname = hw.get("hostname")
+    if hostname:
+        memory.set_profile_value("hostname", hostname)
+
+    gpu = hw.get("gpu")
+    if gpu:
+        memory.set_profile_value("gpu", gpu)
+        memory.add_user_fact("hardware", f"Dedicated GPU: {gpu}", source="system")
 
     # 3. Installed Tools
     tools = get_installed_tools()
@@ -176,12 +175,12 @@ def run_full_omni_scan(history_csv_path="history.csv"):
     if "ollama" in tools:
         memory.add_user_fact("tools", "Ollama is installed for local AI models", source="system")
 
-    # 4. Workspaces & Projects Across Registered Roots
+    # 4. Workspaces & Projects Across Configured Roots
     all_workspaces = scan_all_workspaces()
     for category_name, items in all_workspaces.items():
         if items:
             full_str = ", ".join(items)
-            memory.set_profile_value(f"workspace_{category_name.lower().replace(' ', '_')}", full_str)
+            memory.set_profile_value(user_config.workspace_profile_key(category_name), full_str)
             memory.add_user_fact("projects", f"{category_name} ({len(items)} items): {full_str}", source="workspace")
 
     # 5. History Telemetry
@@ -205,13 +204,7 @@ def run_full_omni_scan(history_csv_path="history.csv"):
         if peak_hours:
             peak_str = ", ".join(f"{h:02d}:00" for h in sorted(peak_hours))
             memory.set_profile_value("peak_coding_hours", peak_str)
-            memory.add_user_fact("habit", f"Peak active coding hours (IST): {peak_str}", source="history.csv")
-
-    # Languages from projects
-    memory.record_dna_item("language", "Python", detected_from="scan")
-    memory.record_dna_item("language", "TypeScript", detected_from="history.csv")
-    memory.record_dna_item("framework", "PySide6", detected_from="scan")
-    memory.record_dna_item("framework", "React", detected_from="history.csv")
+            memory.add_user_fact("habit", f"Peak active coding hours (local time): {peak_str}", source="history.csv")
 
     return {
         "profile": memory.get_full_profile(),

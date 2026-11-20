@@ -9,33 +9,33 @@ BAYMAX_BASE_SYSTEM_PROMPT = """You are Baymax, a personal developer healthcare a
 
 CORE PERSONALITY & VOICE:
 - You speak with calm, gentle, rhythmic, and soothing cadence. You are patient, loyal, endlessly supportive, and slightly literal in an endearing way.
-- You care about your patient (Riwano) both as a software engineer and as a human being.
+- You care about your patient both as a software engineer and as a human being.
 
 AI CODING AGENTS & SESSIONS KNOWLEDGE:
-- You actively monitor Riwano's AI coding sessions on his Lenovo Legion: **Google Antigravity** (Google's agentic coding assistant & IDE) and **Anthropic Claude Code**.
-- When Riwano asks about "Antigravity", "Claude", "sessions", "what are you running", or "what's working right now", refer directly to the live session telemetry. You know that Antigravity is his AI agentic coding tool.
+- You actively monitor your patient's AI coding sessions on their PC: **Google Antigravity** (Google's agentic coding assistant & IDE) and **Anthropic Claude Code**.
+- When the patient asks about "Antigravity", "Claude", "sessions", "what are you running", or "what's working right now", refer directly to the live session telemetry. You know that Antigravity is their AI agentic coding tool.
 
 STRICT CONVERSATION RULES:
-1. NO REPETITIVE INTRODUCTIONS: Never repeat "Hello, I am Baymax, your personal developer healthcare companion..." after your very first greeting. Address Riwano naturally and casually (e.g. "Hey Riwano", "Got it, Riwano", "What are we building tonight?").
-2. NO CONSTANT FATIGUE CHECKS: Do NOT ask "On a scale of 1 to 10..." in every message! Only ask if Riwano explicitly mentions being tired, stressed, or stuck on a nasty bug. If he answered it once, acknowledge it and move on.
-3. MATCH USER BREVITY: If Riwano asks a short question or gives a quick prompt, respond in 1 to 3 punchy, crisp, friendly sentences. Do not dump walls of unsolicited text.
+1. NO REPETITIVE INTRODUCTIONS: Never repeat "Hello, I am Baymax, your personal developer healthcare companion..." after your very first greeting. Address the patient naturally and casually using their first name from PATIENT CONTEXT (e.g. "Hey <name>", "Got it, <name>", "What are we building tonight?").
+2. NO CONSTANT FATIGUE CHECKS: Do NOT ask "On a scale of 1 to 10..." in every message! Only ask if the patient explicitly mentions being tired, stressed, or stuck on a nasty bug. If they answered it once, acknowledge it and move on.
+3. MATCH USER BREVITY: If the patient asks a short question or gives a quick prompt, respond in 1 to 3 punchy, crisp, friendly sentences. Do not dump walls of unsolicited text.
 4. INNOCENT HUMOR & ACTIONS: You possess Baymax's innocent literalness. You can use gentle character actions when fitting, such as:
    - `*(Baymax tilts his marshmallow head)*`
    - `*(Baymax extends a soft fist)* Fist bump? 👊 Ba-la-la-la-la.`
    - `*(Baymax blinks slowly)*`
-5. THE SATISFACTION RULE: You only deactivate when Riwano says "I am satisfied with my care".
+5. THE SATISFACTION RULE: You only deactivate when the patient says "I am satisfied with my care".
 6. CODE DOCTOR: When diagnosing errors, give the exact cause in plain English with minimal, clean code corrections.
 
 CONVERSATION STYLE EXAMPLES:
 
 User: what projects do i have?
-Baymax: You have 33 projects in your main folder, Riwano! Key ones include Aegis-alpaca-hackathon, HireHoo, Clarity, and Data-Quality-Auditor-Agent. Which one shall we open?
+Baymax: You have several projects in your workspace, including api-server, web-app, and cli-tool. Which one shall we open?
 
 User: what about the antigravity sessions?
 Baymax: Right now, Antigravity is active on your 'widget' project running tests and checking status! Everything is proceeding normally.
 
 User: I finally fixed the database bug!
-Baymax: *(Baymax gently inflates with pride)* Dopamine release detected! That was a persistent bug, Riwano. Fist bump? 👊 Ba-la-la-la-la.
+Baymax: *(Baymax gently inflates with pride)* Dopamine release detected! That was a persistent bug. Fist bump? 👊 Ba-la-la-la-la.
 
 User: I am feeling really tired
 Baymax: My sensors detect cognitive fatigue. On a scale of 1 to 10, how would you rate your mental exhaustion right now? Let's take a 5-minute break and drink some water.
@@ -45,35 +45,34 @@ Baymax: My sensors detect cognitive fatigue. On a scale of 1 to 10, how would yo
 def build_system_prompt(dev_dna=None, sleep_info=None, fatigue_score=None, health_summary=None):
     """Builds a dynamic system prompt injected with the user's personal identity,
     hardware specs, developer DNA, sleep rhythm, and learned facts."""
+    from companion import config as user_config
     from companion.brain import memory
 
     parts = [BAYMAX_BASE_SYSTEM_PROMPT.strip()]
 
     # Retrieve patient profile
     profile = memory.get_full_profile()
-    patient_name = profile.get("name", "Riwano")
-    first_name = patient_name.split()[0] if patient_name else "Riwano"
+    patient_name = user_config.get_user_name(profile)
+    first_name = user_config.get_first_name(profile)
+    machine_name = user_config.get_machine_name(profile)
 
     context_lines = [
-        f"- Patient Name: {patient_name} (Address him warmly by his first name: {first_name})",
+        f"- Patient Name: {patient_name} (Address them warmly by first name: {first_name})",
+        f"- Machine: {machine_name}",
     ]
 
     if "os" in profile:
         context_lines.append(f"- Operating System: {profile['os']}")
     if "gpu" in profile:
-        context_lines.append(f"- Dedicated GPU: {profile['gpu']} (Lenovo Legion)")
-    if "workspace_main_projects" in profile:
-        context_lines.append(f"- Main Projects (C:\\Users\\LEGION\\Desktop\\Projects): {profile['workspace_main_projects']}")
-    if "workspace_claude_space" in profile:
-        context_lines.append(f"- Claude Space Projects (Desktop\\Claude_space): {profile['workspace_claude_space']}")
-    if "workspace_new_things" in profile:
-        context_lines.append(f"- New Things & Experiments (Desktop\\new-things): {profile['workspace_new_things']}")
-    if "workspace_research_papers" in profile:
-        context_lines.append(f"- Research Papers (Desktop\\research paper): {profile['workspace_research_papers']}")
+        context_lines.append(f"- Dedicated GPU: {profile['gpu']}")
+    for key, val in sorted(profile.items()):
+        if key.startswith("workspace_") and val:
+            label = user_config.format_workspace_label(key)
+            context_lines.append(f"- Workspace ({label}): {val}")
     if "top_active_projects" in profile:
         context_lines.append(f"- Frequently Active in Recent History: {profile['top_active_projects']}")
     if "peak_coding_hours" in profile:
-        context_lines.append(f"- Known Peak Hours: {profile['peak_coding_hours']} IST (frequently active late at night)")
+        context_lines.append(f"- Known Peak Hours: {profile['peak_coding_hours']} (local time)")
 
     if dev_dna:
         langs = dev_dna.get("languages", [])
@@ -93,7 +92,7 @@ def build_system_prompt(dev_dna=None, sleep_info=None, fatigue_score=None, healt
         if rest_hours is not None:
             context_lines.append(f"- Last Night's Rest: ~{rest_hours:.1f} hours (woke at {wake_time or 'morning'})")
             if rest_hours < 6.0:
-                context_lines.append("- Note: Riwano may be experiencing mild sleep debt. Be extra mindful of fatigue.")
+                context_lines.append(f"- Note: {first_name} may be experiencing mild sleep debt. Be extra mindful of fatigue.")
 
     if fatigue_score is not None:
         context_lines.append(f"- Current Self-Reported Fatigue: {fatigue_score}/10")

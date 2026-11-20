@@ -1,0 +1,10 @@
+{
+  "user_name": "Your Name",
+  "machine_name": "My Dev PC",
+  "workspaces": {
+    "Projects": "~/Projects",
+    "Experiments": "~/Desktop/Projects"
+  },
+  "openrouter_api_key": "",
+  "bot_token": ""
+}
