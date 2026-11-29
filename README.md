@@ -31,6 +31,8 @@ A lightweight, always-on-top desktop widget and roaming taskbar companion (**Bay
 - **Click to Focus**: Click any session row in the widget to instantly bring its terminal or IDE window to the foreground.
 - **Token & Model Badges**: Clear badges display the active AI model, turn token usage, and cumulative context size with multi-tier color alerts (`>100k`, `>150k`, `>200k`).
 - **OpenRouter Balance Tracker**: Real-time cloud credit telemetry displaying remaining OpenRouter balance (e.g. `🪙 $1.02`), usage totals, and low-balance alerts across the mini sessions header, game companion HUD, Mission Control, and system tray.
+- **Claude Plan-Limit Badge**: `⏱ 5h 62% · 7d 31%` in the header shows how much of your subscription's rolling 5-hour and weekly limits is used, with reset times in the tooltip. See [Claude plan-limit badge](#claude-plan-limit-badge).
+- **Recent Projects**: A collapsible **Recent** list under the live rows; click a project whose session ended to reopen it with `claude --continue`. See [Recent projects](#recent-projects).
 - **Sound & System Tray Alerts**: Chimes on completed long tasks (`>5s`) or permission requests. The system tray icon glows green normally and turns red when permission is needed.
 - **Task History**: Automatically appends completed sessions, duration, model, and token telemetry to a local `history.csv` (gitignored).
 - **Emerald Theme**: Dark-green glassmorphism interface styled in deep spruce (`#061a14`) with malachite accents (`#00a86b`).
@@ -181,6 +183,22 @@ Mission Control is served by the widget at `http://127.0.0.1:8642` (`BAYMAX_DASH
 
 ---
 
+## Claude plan-limit badge
+
+The token pills tell you what a *session* has used, but not what your Claude **subscription** has left — and that's the number that actually decides whether the next long task gets throttled. The header therefore carries a second badge next to the OpenRouter one, e.g. `⏱ 5h 62% · 7d 31%`: how much of the rolling 5-hour and weekly limits is used. It turns amber from 70% and red from 90% of the *highest* limit - including the 7-day Sonnet and Opus limits, which the badge text doesn't show (so it can be red while reading `5h 10% · 7d 20%`; the tooltip lists every limit); hover for the plan name and every limit with its reset time (`resets in 2h 14m`), click to refresh. The tray menu mirrors it.
+
+It reads the same OAuth token Claude Code itself stores in `~/.claude/.credentials.json` and asks Anthropic's usage endpoint, at most every five minutes, off the GUI thread (`claude_quota.py`). Nothing is written back and the token is never logged. The badge only exists when it can say something true: with no login, or with an API key (pay-as-you-go has no plan limits), it stays **hidden** rather than showing a placeholder. If the login has expired it shows `⏱ re-login`; if the very first fetch fails (offline, rate-limited) there are no numbers to keep, so it shows a red `⏱ error` badge with the reason in the tooltip (the failure is cached for five minutes before an automatic retry; click to retry now); if a later refresh merely fails, the last known numbers stay up and the tooltip says they're stale. The endpoint isn't a documented public API, so a format change shows up as an error state, never as a crash.
+
+## Recent projects
+
+The widget lists *live* sessions only, so the moment a session ends its project disappears — even though `claude --continue` could pick it straight back up. Under the session rows there is now a small **Recent (N)** section, collapsed by default (the open/closed state is remembered in `_window.json` along with the window geometry). Each row shows the project name and how long ago you last touched it; hover for the full path. Click one to open a new terminal in that folder running `claude --continue` (repeat clicks on the same row within 2 seconds are ignored so a double-click doesn't open two) — Windows Terminal if it's installed, a plain PowerShell console otherwise.
+
+Where the list comes from (`recent_projects.py`): Claude Code keeps a transcript folder per project under `~/.claude/projects` (or `CLAUDE_CONFIG_DIR`). The folder *name* is the path with separators flattened to dashes, and that is lossy — `my-app` and `my\app` encode identically — so decoding it was abandoned. Instead the real path is read from the `cwd` field in the first lines of the newest transcript (only the first 40 lines, and at most 64 KB, of each transcript are read; they can be huge - a transcript whose cwd sits past that is skipped in favour of an older one in the same folder, and a corrupt file only skips itself). Paths are de-duplicated, projects that no longer exist on disk are dropped, and anything with a live session is left out because it's already a row above. The scan is cached for 30 seconds since the UI polls every 2.
+
+Because those paths come from files on disk, they are never spliced into a command string: they're passed as list arguments or as the working directory, with no shell. One wrinkle: Windows Terminal parses `;` on its own command line, and `;` is legal in a folder name, so such a path takes the PowerShell route (`cwd=path`) instead. `claude` is resolved by PowerShell rather than by Windows Terminal because an npm install only provides `claude.cmd`, which Windows Terminal can't launch directly.
+
+---
+
 ## Running Tests
 
 ```powershell
@@ -203,6 +221,8 @@ Baymax-widget/
   focus_session.ps1         # Win32 script to focus terminal/IDE window (never types)
   install.py                # Installs hooks into Claude Code and Antigravity
   openrouter_credits.py     # OpenRouter balance lookup
+  claude_quota.py           # Claude plan-limit (5h / 7d) usage lookup
+  recent_projects.py        # Recently used projects + resume-in-terminal launcher
   generate_screenshot.py    # Headless generator for documentation screenshots
   requirements.txt          # Widget + companion features
   requirements-dev.txt      # ...plus pytest
@@ -213,6 +233,7 @@ Baymax-widget/
     game_window.py          # Native RPG game companion / missions window
     main_window.py          # Frameless sessions list window
     session_row.py          # Individual session row and badge rendering
+    recent_section.py       # Collapsible "Recent" projects list
     style.qss               # Emerald glassmorphic stylesheet
     assets/                 # Official tool logos (Claude, Antigravity, Cursor)
   hooks/

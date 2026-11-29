@@ -865,3 +865,305 @@ class TestTaskCompletedNotification:
 
         window.refresh()
         assert len(received) == 1
+
+
+def quota_result(**overrides):
+    result = {
+        "status": "ok",
+        "plan": "Max 5x",
+        "limits": [
+            {"key": "five_hour", "label": "5h", "used_percent": 62.0, "resets_at": time.time() + 8040},
+            {"key": "seven_day", "label": "7d", "used_percent": 31.0, "resets_at": None},
+        ],
+        "formatted": "5h 62% · 7d 31%",
+        "tier": "normal",
+        "error": None,
+        "last_updated": time.time(),
+    }
+    result.update(overrides)
+    return result
+
+
+class TestClaudeQuotaBadge:
+    def build(self, make_window, monkeypatch, result):
+        import claude_quota
+
+        monkeypatch.setattr(claude_quota, "get_quota", lambda force=False: result)
+        window = make_window()
+        window.show()
+        QApplication.processEvents()
+        return window
+
+    def test_ok_shows_formatted_text_and_tier(self, make_window, monkeypatch):
+        window = self.build(make_window, monkeypatch, quota_result(tier="warn"))
+        button = window.claude_quota_button
+        assert button.isVisibleTo(window)
+        assert button.text() == "⏱ 5h 62% · 7d 31%"
+        assert button.property("tier") == "warn"
+
+    def test_tooltip_lists_plan_and_every_limit(self, make_window, monkeypatch):
+        window = self.build(make_window, monkeypatch, quota_result())
+        tip = window.claude_quota_button.toolTip()
+        assert "Max 5x" in tip
+        assert "5h: 62%" in tip and "resets in" in tip
+        assert "7d: 31%" in tip
+
+    @pytest.mark.parametrize("status", ["no_credentials", "api_key_mode", "uninitialized"])
+    def test_hidden_without_a_plan_quota(self, make_window, monkeypatch, status):
+        window = self.build(make_window, monkeypatch, quota_result(status=status, limits=[]))
+        assert not window.claude_quota_button.isVisibleTo(window)
+
+    def test_unauthorized_shows_relogin_hint(self, make_window, monkeypatch):
+        window = self.build(make_window, monkeypatch, quota_result(status="unauthorized"))
+        button = window.claude_quota_button
+        assert button.isVisibleTo(window)
+        assert "re-login" in button.text()
+        assert button.property("tier") == "warn"
+
+    def test_error_keeps_previous_limits_and_notes_stale(self, make_window, monkeypatch):
+        window = self.build(make_window, monkeypatch, quota_result(status="error", error="timeout"))
+        button = window.claude_quota_button
+        assert button.text() == "⏱ 5h 62% · 7d 31%"
+        assert "Stale" in button.toolTip() and "timeout" in button.toolTip()
+
+    def test_error_without_limits_shows_error(self, make_window, monkeypatch):
+        window = self.build(
+            make_window, monkeypatch, quota_result(status="error", limits=[], error="boom")
+        )
+        assert window.claude_quota_button.text() == "⏱ error"
+        assert window.claude_quota_button.property("tier") == "critical"
+
+    def test_click_forces_a_refresh(self, make_window, monkeypatch):
+        import claude_quota
+
+        calls = []
+        monkeypatch.setattr(
+            claude_quota, "get_quota", lambda force=False: calls.append(force) or quota_result()
+        )
+        window = make_window()
+        calls.clear()
+        window.claude_quota_button.click()
+        assert calls[0] is True
+
+    def test_refresh_tick_updates_badge(self, make_window, monkeypatch):
+        import claude_quota
+
+        state = {"result": quota_result(status="no_credentials", limits=[])}
+        monkeypatch.setattr(claude_quota, "get_quota", lambda force=False: state["result"])
+        window = make_window()
+        window.show()
+        assert not window.claude_quota_button.isVisibleTo(window)
+        state["result"] = quota_result()
+        window.refresh()
+        assert window.claude_quota_button.isVisibleTo(window)
+
+
+def recent_project(name, path=None, modified_at=None):
+    return {
+        "path": path or f"C:\\proj\\{name}",
+        "name": name,
+        "modified_at": modified_at or time.time() - 7200,
+        "session_file": "x.jsonl",
+    }
+
+
+class TestRecentSection:
+    def build(self, make_window, monkeypatch, projects):
+        import recent_projects
+
+        calls = []
+
+        def fake(limit=5, projects_dir=None, exclude_paths=()):
+            calls.append(list(exclude_paths))
+            return projects
+
+        monkeypatch.setattr(recent_projects, "discover_recent_projects", fake)
+        window = make_window()
+        window.show()
+        QApplication.processEvents()
+        return window, calls
+
+    def test_hidden_when_no_projects(self, make_window, monkeypatch):
+        window, _ = self.build(make_window, monkeypatch, [])
+        assert not window.recent_section.isVisibleTo(window)
+
+    def test_collapsed_by_default_with_count_in_header(self, make_window, monkeypatch):
+        window, _ = self.build(make_window, monkeypatch, [recent_project("a"), recent_project("b")])
+        section = window.recent_section
+        assert section.isVisibleTo(window)
+        assert section.header_button.text() == "▸ Recent (2)"
+        assert not section.body.isVisibleTo(window)
+
+    def test_expanding_shows_rows_with_name_time_and_path_tooltip(self, make_window, monkeypatch):
+        window, _ = self.build(make_window, monkeypatch, [recent_project("alpha")])
+        window.recent_section.header_button.click()
+        row = window.recent_section.rows[0]
+        assert window.recent_section.body.isVisibleTo(window)
+        assert row.name_label.text() == "alpha"
+        assert row.time_label.text() == "2h ago"
+        assert "C:\\proj\\alpha" in row.toolTip()
+
+    def test_expanded_state_persists_across_restart(self, make_window, monkeypatch):
+        window, _ = self.build(make_window, monkeypatch, [recent_project("a")])
+        window.recent_section.header_button.click()
+        window._persist_geometry()
+        window2 = make_window()
+        assert window2.recent_section.expanded is True
+
+    def test_live_session_cwds_are_passed_as_exclusions(self, status_dir, make_window, monkeypatch):
+        write_session(status_dir, "live1", "running")
+        _, calls = self.build(make_window, monkeypatch, [])
+        assert ["C:/x/live1"] in calls
+
+    def test_click_launches_resume_with_list_args(self, tmp_path, make_window, monkeypatch):
+        import recent_projects
+
+        project_dir = tmp_path / "my proj"
+        project_dir.mkdir()
+        window, _ = self.build(
+            make_window, monkeypatch, [recent_project("my proj", path=str(project_dir))]
+        )
+        launched = []
+        monkeypatch.setattr(
+            recent_projects.subprocess, "Popen",
+            lambda argv, **kwargs: launched.append((argv, kwargs)),
+        )
+        window.recent_section.header_button.click()
+        window.recent_section.rows[0].clicked.emit(str(project_dir))
+
+        argv, kwargs = launched[0]
+        assert isinstance(argv, list)
+        assert "shell" not in kwargs
+        assert "--continue" in argv
+        assert str(project_dir) in argv or kwargs.get("cwd") == str(project_dir)
+
+
+class TestRepeatClickGuard:
+    def click(self, row):
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+
+        QTest.mouseClick(row, Qt.LeftButton)
+
+    def make_row(self, qapp, monkeypatch, clock):
+        from types import SimpleNamespace
+
+        import ui.recent_section as recent_section
+
+        monkeypatch.setattr(
+            recent_section, "time", SimpleNamespace(monotonic=lambda: clock[0], time=time.time)
+        )
+        row = recent_section.RecentRow(recent_project("a"))
+        emitted = []
+        row.clicked.connect(emitted.append)
+        return row, emitted
+
+    def test_double_click_emits_once(self, qapp, monkeypatch):
+        row, emitted = self.make_row(qapp, monkeypatch, [100.0])
+        self.click(row)
+        self.click(row)
+        assert emitted == [row.path]
+
+    def test_click_after_the_window_emits_again(self, qapp, monkeypatch):
+        import ui.recent_section as recent_section
+
+        clock = [100.0]
+        row, emitted = self.make_row(qapp, monkeypatch, clock)
+        self.click(row)
+        clock[0] += recent_section.REPEAT_CLICK_IGNORE_SECONDS + 0.1
+        self.click(row)
+        assert len(emitted) == 2
+
+
+class TestQuotaListenerThreadHop:
+    """The listeners run on worker threads, which have no Qt event loop, so
+    QTimer.singleShot(0, fn) from them never fired."""
+
+    def run_in_thread(self, fn):
+        import threading
+
+        thread = threading.Thread(target=fn)
+        thread.start()
+        thread.join()
+        QApplication.processEvents()
+
+    def test_claude_quota_listener_updates_on_gui_thread(self, make_window, monkeypatch):
+        import threading
+
+        import claude_quota
+
+        window = make_window()
+        seen = []
+
+        def fake_get_quota(force=False):
+            seen.append(threading.current_thread())
+            return {"status": "uninitialized", "limits": []}
+
+        monkeypatch.setattr(claude_quota, "get_quota", fake_get_quota)
+
+        self.run_in_thread(lambda: window._on_claude_quota_updated({}))
+
+        assert seen == [threading.main_thread()]
+
+    def test_openrouter_listener_updates_on_gui_thread(self, make_window, monkeypatch):
+        import threading
+
+        import openrouter_credits
+
+        window = make_window()
+        seen = []
+
+        def fake_get_credits(force=False):
+            seen.append(threading.current_thread())
+            return {"status": "no_key"}
+
+        monkeypatch.setattr(openrouter_credits, "get_credits", fake_get_credits)
+
+        self.run_in_thread(lambda: window._on_openrouter_updated({}))
+
+        assert seen == [threading.main_thread()]
+
+
+class TestResumeCommand:
+    def test_uses_windows_terminal_when_available(self, monkeypatch):
+        import recent_projects
+
+        monkeypatch.setattr(recent_projects.shutil, "which", lambda name: "C:\\wt.exe")
+        argv, kwargs = recent_projects.build_resume_command("C:\\p\\app")
+        assert argv[:3] == ["C:\\wt.exe", "-d", "C:\\p\\app"]
+        assert argv[-2:] == ["claude", "--continue"]
+        assert kwargs == {}
+
+    def test_falls_back_to_powershell_with_cwd(self, monkeypatch):
+        import recent_projects
+
+        monkeypatch.setattr(recent_projects.shutil, "which", lambda name: None)
+        argv, kwargs = recent_projects.build_resume_command("C:\\p\\app")
+        assert argv[0] == "powershell.exe"
+        assert "C:\\p\\app" not in argv
+        assert kwargs["cwd"] == "C:\\p\\app"
+
+    def test_semicolon_path_never_reaches_wt_command_line(self, monkeypatch):
+        import recent_projects
+
+        monkeypatch.setattr(recent_projects.shutil, "which", lambda name: "C:\\wt.exe")
+        argv, kwargs = recent_projects.build_resume_command("C:\\p\\a;b")
+        assert argv[0] == "powershell.exe"
+        assert kwargs["cwd"] == "C:\\p\\a;b"
+
+    def test_missing_directory_is_not_launched(self, tmp_path, monkeypatch):
+        import recent_projects
+
+        popen = []
+        monkeypatch.setattr(recent_projects.subprocess, "Popen", lambda *a, **k: popen.append(a))
+        assert recent_projects.resume_project(str(tmp_path / "gone")) is False
+        assert popen == []
+
+    def test_popen_failure_returns_false(self, tmp_path, monkeypatch):
+        import recent_projects
+
+        def boom(*args, **kwargs):
+            raise OSError("no terminal")
+
+        monkeypatch.setattr(recent_projects.subprocess, "Popen", boom)
+        assert recent_projects.resume_project(str(tmp_path)) is False

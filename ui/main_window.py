@@ -17,8 +17,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+import claude_quota
 import openrouter_credits
+import recent_projects
 import status_store
+from ui.recent_section import RecentSection
 from ui.session_row import SessionRow
 
 WINDOW_STATE_PATH = status_store.STATUS_DIR / "_window.json"
@@ -99,6 +102,12 @@ class MainWindow(QWidget):
     token_warning = Signal(str, int)  # project, total tokens - fires once per session
     session_inactive = Signal(str)  # project - fires when a session is removed due to inactivity
     task_completed = Signal(object)  # session - fires when a session completes a task
+    # Emitted from the quota/credits worker threads. A Signal is the thread
+    # hop: connected to a slot on this QObject it is delivered as a queued call
+    # on the GUI thread. QTimer.singleShot(0, fn) from a plain threading.Thread
+    # was the first attempt and never fired - that thread has no event loop.
+    claude_quota_changed = Signal()
+    openrouter_changed = Signal()
 
     def __init__(self):
         super().__init__()
@@ -116,6 +125,7 @@ class MainWindow(QWidget):
         self._blink_on = False
         self._collapsed = bool(geometry.get("collapsed", False))
         self._anchor_avatar = None
+        self._recent_expanded = bool(geometry.get("recentExpanded", False))
         self._build_ui()
         self.setStyleSheet(STYLE_PATH.read_text(encoding="utf-8"))
         self._apply_collapsed_state()
@@ -130,7 +140,10 @@ class MainWindow(QWidget):
         self._geometry_save_timer.timeout.connect(self._persist_geometry)
         QApplication.instance().aboutToQuit.connect(self._persist_geometry)
 
+        self.openrouter_changed.connect(self._update_openrouter_badge)
+        self.claude_quota_changed.connect(self._update_claude_quota_badge)
         openrouter_credits.register_listener(self._on_openrouter_updated)
+        claude_quota.register_listener(self._on_claude_quota_updated)
 
         self.refresh()
 
@@ -162,6 +175,15 @@ class MainWindow(QWidget):
         header_layout.addWidget(self.count_label)
 
         header_layout.addStretch(1)
+
+        quota_button = QPushButton("⏱ ...")
+        quota_button.setObjectName("claudeQuotaBadge")
+        quota_button.setCursor(Qt.PointingHandCursor)
+        quota_button.clicked.connect(self._on_claude_quota_clicked)
+        quota_button.setToolTip("Claude plan usage (click to refresh)")
+        quota_button.setVisible(False)  # stays hidden until a plan quota is actually available
+        self.claude_quota_button = quota_button
+        header_layout.addWidget(quota_button)
 
         credits_button = QPushButton("🪙 ...")
         credits_button.setObjectName("openrouterBadge")
@@ -205,6 +227,13 @@ class MainWindow(QWidget):
         self.empty_label.setObjectName("emptyLabel")
         self.empty_label.setAlignment(Qt.AlignCenter)
         self.list_layout.insertWidget(0, self.empty_label)
+
+        # Sits right under the live rows (above the trailing stretch) so it
+        # reads as "what you could resume" rather than floating at the bottom.
+        self.recent_section = RecentSection(expanded=self._recent_expanded)
+        self.recent_section.project_clicked.connect(self._on_recent_clicked)
+        self.recent_section.expanded_changed.connect(self._on_recent_expanded_changed)
+        self.list_layout.insertWidget(1, self.recent_section)
 
         self.scroll_area.setWidget(self.list_container)
         layout.addWidget(self.scroll_area, 1)
@@ -277,10 +306,89 @@ class MainWindow(QWidget):
         self._update_blink_timer(needs_permission)
         self.permission_state_changed.emit(needs_permission)
         self._update_openrouter_badge()
+        self._update_claude_quota_badge()
+        self._refresh_recent(sessions)
         QTimer.singleShot(0, self._fit_height_to_content)
 
+    def _refresh_recent(self, sessions):
+        # Live sessions' folders are already rows above; listing them again as
+        # "recent" would offer to resume something that is still running.
+        live_paths = [s.cwd for s in sessions if s.cwd]
+        projects = recent_projects.discover_recent_projects(exclude_paths=live_paths)
+        self.recent_section.set_projects(projects)
+
+    def _on_recent_clicked(self, path):
+        recent_projects.resume_project(path)
+
+    def _on_recent_expanded_changed(self, expanded):
+        self._recent_expanded = expanded
+        self._fit_height_to_content()
+        self._geometry_save_timer.start(GEOMETRY_SAVE_DEBOUNCE_MS)
+
+    def _on_claude_quota_updated(self, _data):
+        # Called from the quota worker thread; widgets may only be touched on
+        # the GUI thread, so hand off through a signal (queued across threads).
+        self.claude_quota_changed.emit()
+
+    def _update_claude_quota_badge(self):
+        data = claude_quota.get_quota()
+        status = data.get("status")
+        limits = data.get("limits") or []
+        button = self.claude_quota_button
+
+        if status in ("no_credentials", "api_key_mode") or status == "uninitialized":
+            # Nothing to show: not logged in via a subscription, or no answer yet.
+            button.setVisible(False)
+            return
+
+        if status == "unauthorized":
+            button.setText("⏱ re-login")
+            button.setToolTip(
+                "Claude login expired - the plan usage can't be read.\n"
+                "Run `claude` and log in again, then click to retry."
+            )
+            _apply_property(button, "tier", "warn")
+            button.setVisible(True)
+            return
+
+        if status == "error" and not limits:
+            button.setText("⏱ error")
+            err_msg = data.get("error") or "Failed to fetch plan usage"
+            button.setToolTip(f"Claude plan usage error: {err_msg}\nClick to retry.")
+            _apply_property(button, "tier", "critical")
+            button.setVisible(True)
+            return
+
+        # "ok", or "error" with the previous limits still worth showing.
+        formatted = data.get("formatted") or "Claude"
+        button.setText(f"⏱ {formatted}")
+        stale = status == "error"
+        button.setToolTip(self._quota_tooltip(data, limits, stale))
+        _apply_property(button, "tier", data.get("tier", "normal"))
+        button.setVisible(True)
+
+    def _quota_tooltip(self, data, limits, stale):
+        plan = data.get("plan")
+        lines = [f"Claude plan usage ({plan})" if plan else "Claude plan usage"]
+        for limit in limits:
+            line = f"{limit.get('label', limit.get('key', '?'))}: {limit.get('used_percent', 0):.0f}%"
+            reset = claude_quota.format_reset(limit.get("resets_at"))
+            if reset:
+                line += f" - {reset}"
+            lines.append(line)
+        if stale:
+            err_msg = data.get("error") or "refresh failed"
+            lines.append(f"\nStale: {err_msg}")
+        lines.append("\nClick to refresh")
+        return "\n".join(lines)
+
+    def _on_claude_quota_clicked(self):
+        claude_quota.get_quota(force=True)
+        QTimer.singleShot(1000, self._update_claude_quota_badge)
+
     def _on_openrouter_updated(self, _data):
-        QTimer.singleShot(0, self._update_openrouter_badge)
+        # Worker-thread callback; see claude_quota_changed for why a signal.
+        self.openrouter_changed.emit()
 
     def _update_openrouter_badge(self):
         data = openrouter_credits.get_credits()
@@ -492,5 +600,6 @@ class MainWindow(QWidget):
                 "width": geo.width(),
                 "height": geo.height(),
                 "collapsed": self._collapsed,
+                "recentExpanded": self._recent_expanded,
             }
         )

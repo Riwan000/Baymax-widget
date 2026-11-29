@@ -402,6 +402,11 @@ def main():
     openrouter_action.triggered.connect(open_openrouter_portal)
     menu.addAction(openrouter_action)
 
+    # Informational only (disabled): plan usage has no page worth opening.
+    quota_action = QAction("Claude Plan: ...")
+    quota_action.setEnabled(False)
+    menu.addAction(quota_action)
+
     menu.addSeparator()
 
     quit_action = QAction("Quit")
@@ -453,6 +458,22 @@ def main():
             poll_failures.success("OpenRouter poll")
         except Exception as exc:
             poll_failures.failure("OpenRouter poll", exc)
+
+        # Update Claude plan quota in tray menu (hidden when not on a subscription login)
+        try:
+            import claude_quota
+            quota = claude_quota.get_quota()
+            if quota.get("status") in ("ok", "error") and quota.get("limits"):
+                quota_action.setText(f"Claude Plan: {quota.get('formatted')} ⏱")
+                quota_action.setVisible(True)
+            elif quota.get("status") == "unauthorized":
+                quota_action.setText("Claude Plan: re-login needed ⏱")
+                quota_action.setVisible(True)
+            else:
+                quota_action.setVisible(False)
+            poll_failures.success("Claude quota poll")
+        except Exception as exc:
+            poll_failures.failure("Claude quota poll", exc)
 
     # Initial sync
     on_poll()
