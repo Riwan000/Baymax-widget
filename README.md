@@ -61,7 +61,15 @@ cd Baymax-widget
 
 # Create and populate the virtual environment
 python -m venv .venv
+
+# Option A - full feature set (everything the list above promises):
 .venv\Scripts\pip install -r requirements.txt
+# Option B - just the widget (available as extras too):
+#   .venv\Scripts\pip install .
+#   .venv\Scripts\pip install ".[dashboard]"   # + Mission Control
+#   .venv\Scripts\pip install ".[telegram]"    # + Telegram bridge
+#   .venv\Scripts\pip install ".[brain]"       # + local Baymax brain
+#   .venv\Scripts\pip install ".[all]"         # everything
 
 # Wire hooks for both Claude Code and Google Antigravity:
 python install.py --all
@@ -71,9 +79,11 @@ python install.py --all
 
 `install.py` bakes the Python you run it with into every hook command, so run it with the interpreter you want the hooks to use (a plain system Python is fine — the hooks are stdlib-only). **Re-run it after updating the widget**, after moving the folder, or after switching Python installs. It is idempotent and backs up `settings.json` first. Updating from a version that typed approvals into the terminal in particular needs a re-run: that is what registers the `PermissionRequest` hook, and until then Claude Code prompts can only be answered in the terminal.
 
-The requirements come in two groups:
+Dependencies are declared once in **`pyproject.toml`** as a minimal core plus optional extras, and the two requirements files just point at them:
 
-- `requirements.txt` — the widget itself (`PySide6`) **plus** the companion features: Mission Control (`fastapi`, `uvicorn`, `pydantic`), the Telegram bridge (`python-telegram-bot`), and the Baymax brain (`langgraph`). The companion packages are optional in practice: `app.py` treats each feature as best-effort, so a missing package disables that feature instead of crashing the widget.
+- Core (installed by `pip install .`) — only `PySide6`, the widget itself.
+- Extras — `[dashboard]` (`fastapi`, `uvicorn`, `pydantic`), `[telegram]` (`python-telegram-bot`), `[brain]` (`langgraph`), and `[all]` for the lot. The companion packages are optional in practice: `app.py` treats each feature as best-effort, so a missing package disables that feature instead of crashing the widget.
+- `requirements.txt` — mirrors `.[all]`, kept for the Quick Start and CI paths.
 - `requirements-dev.txt` — everything above plus `pytest`, for running the test suite.
 
 Because a failed companion feature doesn't stop the widget, its trace is written to **`companion/outputs/baymax.log`** (rotating, 1 MB x 3 files), which collects everything the widget process and its companion threads report. Look there first if the dashboard or Telegram bridge doesn't come up. Telegram pairing codes are deliberately never written to it, since logs get pasted into bug reports.
@@ -223,6 +233,7 @@ Baymax-widget/
   openrouter_credits.py     # OpenRouter balance lookup
   claude_quota.py           # Claude plan-limit (5h / 7d) usage lookup
   recent_projects.py        # Recently used projects + resume-in-terminal launcher
+  opencode_sessions.py      # Read-only reader for OpenCode's live session database
   generate_screenshot.py    # Headless generator for documentation screenshots
   requirements.txt          # Widget + companion features
   requirements-dev.txt      # ...plus pytest

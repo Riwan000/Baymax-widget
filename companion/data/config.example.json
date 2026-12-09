@@ -6,5 +6,8 @@
     "Experiments": "~/Desktop/Projects"
   },
   "openrouter_api_key": "",
-  "bot_token": ""
+  "bot_token": "",
+  "proactive": {
+    "enabled": false
+  }
 }

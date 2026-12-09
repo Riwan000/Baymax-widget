@@ -138,6 +138,36 @@ def main():
     except Exception:
         logger.exception("Dashboard startup failed; Mission Control disabled")
 
+    # Proactive attention loop: the one component that speaks unprompted.
+    # Off unless config.json enables it. It runs on its own thread, so it hands
+    # suggestions to a plain queue that the GUI poll timer drains - that keeps
+    # every tray/widget touch on the GUI thread without a cross-thread Qt signal.
+    import queue as _queue
+    from companion import proactive as _proactive
+    proactive_queue = _queue.Queue()
+
+    def _proactive_idle_provider():
+        try:
+            from companion.health.sensor import get_windows_idle_seconds
+            return get_windows_idle_seconds()
+        except Exception:
+            return None
+
+    def _enqueue_suggestion(suggestion):
+        try:
+            proactive_queue.put_nowait(suggestion)
+        except Exception:
+            logger.debug("Proactive queue full; dropping suggestion", exc_info=True)
+
+    try:
+        _proactive.start_in_thread(
+            status_store.get_sessions,
+            on_suggestion=_enqueue_suggestion,
+            idle_provider=_proactive_idle_provider,
+        )
+    except Exception:
+        logger.exception("Proactive loop startup failed; proactive suggestions disabled")
+
     window = MainWindow()
     avatar = AvatarWindow()
     window.set_anchor_avatar(avatar)
@@ -428,6 +458,23 @@ def main():
     window.hidden_to_tray.connect(sync_hide_state)
 
     poll_failures = RepeatFailureLogger(logging.getLogger("baymax.poll"))
+
+    def show_proactive_suggestion(suggestion):
+        # Present on the tray exactly like a health alert, so a suggestion is
+        # one more system notification rather than a new UI surface. The body
+        # already tells the user what to do; the action label is appended so
+        # the button-less toast still names the one-click path.
+        body = suggestion.body
+        if suggestion.action:
+            body = f"{body}\n\n→ {suggestion.action[0]}"
+        tray.showMessage(
+            f"Baymax — {suggestion.title}",
+            body,
+            QSystemTrayIcon.Information,
+            12000,
+        )
+        logger.info("Proactive suggestion fired: rule=%s project=%s",
+                    suggestion.rule, suggestion.project or "-")
 
     def on_poll():
         window.refresh()

@@ -1,9 +1,23 @@
 # Core UI - the widget itself.
+#
+# Kept as a requirements file for the Quick Start / CI path, but the single
+# source of truth for versions and the optional feature groups is the
+# [project.optional-dependencies] table in pyproject.toml. To install only the
+# widget (no dashboard / telegram / brain), install the core:
+#     pip install .
+# To get everything the README's feature list promises:
+#     pip install ".[all]"
+#
+# This file intentionally mirrors ".[all]" so a plain
+#     pip install -r requirements.txt
+# reproduces the full feature set the docs describe.
+
 PySide6>=6.11
 
 # Companion features (Mission Control dashboard, Telegram bridge, Baymax brain).
-# app.py treats these as optional and logs a failure to companion/outputs/baymax.log
-# instead of crashing, so a missing package here silently disables the feature.
+# app.py treats these as optional and logs a failure to
+# companion/outputs/baymax.log instead of crashing, so a missing package here
+# silently disables that feature.
 fastapi>=0.162
 uvicorn>=0.54
 pydantic>=2.14
