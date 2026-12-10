@@ -9,27 +9,33 @@
 <title>Baymax Mission Control</title>
 <style>
   :root {
-    --bg: #04110d; --panel: #071d16; --panel2: #0a2a20; --line: #134636;
-    --mal: #00a86b; --mal-soft: #00a86b33; --text: #e6f4ee; --muted: #8fb5a6;
-    --amber: #f5b942; --red: #ef4444; --sky: #38bdf8;
+    --bg: #05261f; --panel: #083329; --panel2: #0d4234; --line: #215e3d;
+    --mal: #b8ff00; --mal-soft: #b8ff002e; --text: #f0fdf4; --muted: #bef264;
+    --amber: #f5b942; --red: #ef4444; --sky: #38bdf8; --muted-strong: #d9ff8a;
   }
   * { box-sizing: border-box; }
-  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
-    font-family: "Segoe UI", system-ui, sans-serif; font-size: 14px; }
+  html, body { margin: 0; height: 100%; background: linear-gradient(135deg, #05261f 0%, #0b3a2c 62%, #2c4c14 100%); background-attachment: fixed; color: var(--text);
+    font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; font-size: 14px;
+    -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility; font-synthesis: none;
+    /* Proportional digits made every live number nudge the text after it
+       sideways on each refresh (measured 4px on the CPU card). Tabular
+       figures give all digits one width, so only the glyphs change. */
+    font-variant-numeric: tabular-nums; font-feature-settings: "tnum" 1; }
   header { display: flex; align-items: center; gap: 14px; padding: 14px 22px;
     border-bottom: 1px solid var(--line); background: var(--panel); position: sticky; top: 0; z-index: 5; }
   .face { width: 34px; height: 34px; border-radius: 50%; background: #fff; position: relative; flex: none; }
   .face::before, .face::after { content: ""; position: absolute; top: 14px; width: 6px; height: 6px; border-radius: 50%; background: #0b1220; }
   .face::before { left: 8px; } .face::after { right: 8px; }
   .face i { position: absolute; top: 16px; left: 12px; right: 12px; height: 2px; background: #0b1220; }
-  h1 { font-size: 16px; margin: 0; letter-spacing: .3px; }
-  .sub { color: var(--muted); font-size: 12px; }
-  .live { margin-left: auto; display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); }
+  h1 { font-size: 16.5px; margin: 0; letter-spacing: .3px; font-weight: 600; }
+  .sub { color: var(--muted-strong); font-size: 12.5px; font-weight: 500; }
+  .live { margin-left: auto; display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--muted-strong); font-weight: 500; }
   .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--red); }
   .dot.on { background: var(--mal); box-shadow: 0 0 0 0 var(--mal); animation: pulse 2s infinite; }
-  @keyframes pulse { 0% { box-shadow: 0 0 0 0 #00a86b88; } 70% { box-shadow: 0 0 0 8px #00a86b00; } 100% { box-shadow: 0 0 0 0 #00a86b00; } }
+  @keyframes pulse { 0% { box-shadow: 0 0 0 0 #b8ff0088; } 70% { box-shadow: 0 0 0 8px #b8ff0000; } 100% { box-shadow: 0 0 0 0 #b8ff0000; } }
   nav { display: flex; gap: 6px; padding: 12px 22px 0; }
-  nav button { background: none; border: 1px solid transparent; color: var(--muted); padding: 8px 14px;
+  nav button { background: none; border: 1px solid transparent; color: var(--muted-strong); padding: 8px 14px; font-weight: 500;
     border-radius: 8px 8px 0 0; cursor: pointer; font: inherit; }
   nav button.active { color: var(--text); background: var(--panel); border-color: var(--line); border-bottom-color: var(--panel); }
   main { padding: 0 22px 30px; }
@@ -39,13 +45,16 @@
   .cards { grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); }
   .two { grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); margin-top: 14px; }
   .card { background: var(--panel2); border: 1px solid var(--line); border-radius: 10px; padding: 14px; }
-  .card h3 { margin: 0 0 10px; font-size: 12px; text-transform: uppercase; letter-spacing: .8px; color: var(--muted); font-weight: 600; }
+  .card h3 { margin: 0 0 10px; font-size: 12.5px; text-transform: uppercase; letter-spacing: .8px; color: var(--muted-strong); font-weight: 700; }
   .big { font-size: 30px; font-weight: 700; }
-  .big small { font-size: 13px; color: var(--muted); font-weight: 400; margin-left: 4px; }
-  .bar { height: 6px; border-radius: 3px; background: #0f3a2c; margin-top: 10px; overflow: hidden; }
+  .big small { font-size: 13.5px; color: var(--muted-strong); font-weight: 500; margin-left: 4px; }
+  .num { display: inline-block; font-variant-numeric: tabular-nums; }
+  .big .num { min-width: 4ch; text-align: right; }
+  .sys-side .g .val .num { min-width: 6ch; text-align: right; }
+  .bar { height: 6px; border-radius: 3px; background: #144d38; margin-top: 10px; overflow: hidden; }
   .bar > div { height: 100%; background: var(--mal); transition: width .6s; }
   .bar.warn > div { background: var(--amber); }
-  .btn { background: var(--mal); color: #fff; border: 0; border-radius: 7px; padding: 7px 12px; cursor: pointer; font: inherit; font-weight: 600; }
+  .btn { background: var(--mal); color: #05261f; border: 0; border-radius: 7px; padding: 7px 12px; cursor: pointer; font: inherit; font-weight: 600; }
   .btn:hover { filter: brightness(1.12); }
   .btn.ghost { background: transparent; border: 1px solid var(--line); color: var(--text); }
   .btn.deny { background: #475569; }
@@ -53,33 +62,53 @@
   .scale { display: flex; gap: 4px; flex-wrap: wrap; margin-top: 8px; }
   .scale button { width: 28px; height: 28px; border-radius: 6px; border: 1px solid var(--line); background: transparent; color: var(--text); cursor: pointer; }
   .scale button:hover { background: var(--mal-soft); }
-  svg text { fill: var(--muted); font-size: 10px; }
+  svg text { fill: var(--muted-strong); font-size: 10.5px; font-weight: 500; }
   .banner { padding: 10px 14px; border-radius: 8px; background: #3b2a0a; border: 1px solid #7a5512; color: #ffd48a; margin-bottom: 14px; display: none; }
   .session { display: grid; grid-template-columns: 1fr auto; gap: 6px 14px; padding: 14px; border-radius: 10px;
     border: 1px solid var(--line); background: var(--panel2); margin-bottom: 10px; }
   .session.permission { border-color: var(--amber); box-shadow: 0 0 0 1px #f5b94244 inset; }
   .session .name { font-weight: 700; font-size: 15px; }
-  .pill { display: inline-block; padding: 2px 8px; border-radius: 99px; font-size: 11px; border: 1px solid var(--line); color: var(--muted); margin-left: 6px; }
+  .pill { display: inline-block; padding: 2px 8px; border-radius: 99px; font-size: 11.5px; border: 1px solid var(--line); color: var(--muted-strong); margin-left: 6px; font-weight: 500; }
   .pill.running { color: var(--mal); border-color: var(--mal); }
   .pill.permission { color: var(--amber); border-color: var(--amber); }
   .pill.agy { color: var(--sky); border-color: #1e5a7a; }
-  .meta { color: var(--muted); font-size: 12px; grid-column: 1 / -1; }
+  .meta { color: var(--muted-strong); font-size: 12.5px; font-weight: 500; grid-column: 1 / -1; }
   .task { grid-column: 1 / -1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .alert { grid-column: 1 / -1; background: #1c1606; border: 1px solid #5c4410; border-radius: 6px; padding: 8px 10px;
     font-family: Consolas, monospace; font-size: 12px; white-space: pre-wrap; max-height: 120px; overflow: auto; }
   .actions { grid-column: 1 / -1; display: flex; gap: 8px; }
-  .empty { color: var(--muted); text-align: center; padding: 40px 0; }
+  .empty { color: var(--muted-strong); text-align: center; padding: 40px 0; font-size: 13.5px; }
+  .sys-wrap { display: grid; grid-template-columns: minmax(0, 1fr) 260px; gap: 14px; align-items: start; }
+  .sys-main { min-width: 0; }
+  .sys-side { position: sticky; top: 78px; display: flex; flex-direction: column; gap: 10px;
+    background: var(--panel2); border: 1px solid var(--line); border-radius: 10px; padding: 14px; }
+  .sys-side h3 { margin: 0 0 4px; font-size: 12.5px; text-transform: uppercase; letter-spacing: .8px;
+    color: var(--muted-strong); font-weight: 700; }
+  .sys-side .glance { display: flex; flex-direction: column; gap: 9px; margin-top: 6px; }
+  .sys-side .g { display: flex; align-items: baseline; justify-content: space-between; gap: 10px;
+    padding-bottom: 8px; border-bottom: 1px solid rgba(33, 94, 61, .55); }
+  .sys-side .g:last-child { border-bottom: 0; padding-bottom: 0; }
+  .sys-side .g .lbl { font-size: 12.5px; color: var(--muted-strong); font-weight: 500; }
+  .sys-side .g .val { font-size: 15px; font-weight: 700; color: var(--text); text-align: right; }
+  .sys-side .g .val small { font-size: 11px; color: var(--muted-strong); font-weight: 500; margin-left: 3px; }
+  .sys-side .g .val.ok { color: var(--mal); }
+  .sys-side .g .val.warn { color: var(--amber); }
+  .sys-side .g .val.bad { color: var(--red); }
+  .sys-side .g .val .ssid { display: inline-block; max-width: 130px; overflow: hidden;
+    text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
+  @media (max-width: 900px) { .sys-wrap { grid-template-columns: 1fr; } .sys-side { position: static; } }
+
   .tags { display: flex; flex-wrap: wrap; gap: 6px; }
-  .tag { padding: 4px 10px; border-radius: 99px; background: var(--mal-soft); border: 1px solid #0d5c40; font-size: 12px; }
+  .tag { padding: 4px 10px; border-radius: 99px; background: var(--mal-soft); border: 1px solid #4d7c0f; font-size: 12px; }
   table { width: 100%; border-collapse: collapse; }
-  td, th { text-align: left; padding: 7px 6px; border-bottom: 1px solid var(--line); font-size: 13px; vertical-align: top; }
-  th { color: var(--muted); font-weight: 600; font-size: 11px; text-transform: uppercase; letter-spacing: .6px; }
+  td, th { text-align: left; padding: 7px 6px; border-bottom: 1px solid var(--line); font-size: 13.5px; vertical-align: top; }
+  th { color: var(--muted-strong); font-weight: 700; font-size: 11.5px; text-transform: uppercase; letter-spacing: .6px; }
   input, select { background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 7px 9px; font: inherit; }
   .row { display: flex; gap: 8px; margin-top: 10px; }
   .row input { flex: 1; }
   details { margin-bottom: 8px; } summary { cursor: pointer; color: var(--text); padding: 4px 0; }
   .ws { display: flex; flex-wrap: wrap; gap: 6px; padding: 6px 0 4px 14px; }
-  .ws span { font-size: 12px; color: var(--muted); background: var(--bg); border: 1px solid var(--line); border-radius: 5px; padding: 2px 7px; }
+  .ws span { font-size: 12.5px; color: var(--muted-strong); background: var(--bg); border: 1px solid var(--line); border-radius: 5px; padding: 2px 7px; font-weight: 500; }
   .toast { position: fixed; bottom: 20px; right: 20px; background: var(--panel2); border: 1px solid var(--mal); padding: 10px 14px; border-radius: 8px; opacity: 0; transition: opacity .3s; pointer-events: none; }
   .toast.show { opacity: 1; }
 </style>
@@ -98,6 +127,7 @@
   <button data-view="medical" class="active">🏥 Medical Bay</button>
   <button data-view="radar">⚡ Session Radar <span id="permBadge"></span></button>
   <button data-view="brain">🧠 Brain Inspector</button>
+  <button data-view="system">🖥️ System &amp; Wi-Fi</button>
 </nav>
 
 <main>
@@ -151,6 +181,75 @@
       </div>
     </div>
   </section>
+
+  <!-- SYSTEM & WI-FI -->
+  <section class="view" id="system">
+    <div class="sys-wrap">
+    <div class="sys-main">
+    <div class="grid cards">
+      <div class="card"><h3>CPU &amp; Scheduler</h3><div class="big" id="sysCpuVal">—</div>
+        <div class="bar"><div id="sysCpuBar" style="width:0"></div></div>
+        <div class="sub" id="sysCpuSub" style="margin-top:6px"></div></div>
+      <div class="card"><h3>Physical RAM &amp; Commit</h3><div class="big" id="sysRamVal">—</div>
+        <div class="bar"><div id="sysRamBar" style="width:0"></div></div>
+        <div class="sub" id="sysRamSub" style="margin-top:6px"></div></div>
+      <div class="card"><h3>Dedicated dGPU (NVIDIA)</h3><div class="big" id="sysDgpuVal">—</div>
+        <div class="bar"><div id="sysDgpuBar" style="width:0"></div></div>
+        <div class="sub" id="sysDgpuSub" style="margin-top:6px"></div></div>
+      <div class="card"><h3>Integrated iGPU</h3><div class="big" id="sysIgpuVal">—</div>
+        <div class="bar"><div id="sysIgpuBar" style="width:0"></div></div>
+        <div class="sub" id="sysIgpuSub" style="margin-top:6px"></div></div>
+    </div>
+    <div class="grid two">
+      <div class="card">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+          <h3 style="margin:0">Wi-Fi Link Speed &amp; Internet Bandwidth</h3>
+          <button class="btn sm" id="btnSpeedTest" onclick="runSpeedTest()">Run Speed Test 📶</button>
+        </div>
+        <div id="sysWifiBox" class="sub" style="line-height:1.6">Scanning Wi-Fi interface…</div>
+      </div>
+      <div class="card">
+        <h3>Storage Drives, Disk I/O &amp; Power</h3>
+        <div id="sysDiskBox" class="sub" style="line-height:1.6">Scanning drives…</div>
+      </div>
+    </div>
+    <div class="card" style="margin-top:14px">
+      <h3>Electricity Usage (Watts / Wh / kWh), Battery Health &amp; Cost Tracker</h3>
+      <div id="sysElecBox" class="sub" style="line-height:1.65">Sampling Intel RAPL MSR, NVIDIA PMIC &amp; ACPI Smart Battery…</div>
+    </div>
+    <div class="grid two">
+      <div class="card"><h3>Top Applications by Physical RAM &amp; Power</h3>
+        <table><thead><tr><th>App</th><th>Procs</th><th>Phys RAM</th><th>Commit</th><th>CPU %</th><th>VRAM</th><th>Power</th></tr></thead><tbody id="sysRamProcs"></tbody></table>
+      </div>
+      <div class="card"><h3>Top GPU Processes (dGPU + iGPU)</h3>
+        <table><thead><tr><th>PID</th><th>Process</th><th>GPU %</th><th>Dedicated</th><th>Adapter Breakdown</th></tr></thead><tbody id="sysGpuProcs"></tbody></table>
+      </div>
+    </div>
+    <div class="card" style="margin-top:14px">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+        <h3 style="margin:0">30-Day Rolling Telemetry &amp; Wi-Fi Speed Database (Auto-Prunes &gt;30 Days)</h3>
+        <button class="btn ghost sm" onclick="loadSystemLogs()">↻ Refresh Logs</button>
+      </div>
+      <div id="sysLogSummary" class="sub" style="margin-bottom:10px">Loading 30-day database logs…</div>
+      <div class="grid two" style="margin-top:6px">
+        <div>
+          <h3 style="font-size:12px;color:var(--muted-strong);font-weight:700;margin:0 0 6px">Recent Wi-Fi Speed Test Logs</h3>
+          <table><thead><tr><th>Time</th><th>SSID</th><th>Down</th><th>Up</th><th>Ping</th></tr></thead><tbody id="sysWifiLogs"></tbody></table>
+        </div>
+        <div>
+          <h3 style="font-size:12px;color:var(--muted-strong);font-weight:700;margin:0 0 6px">Recent 60s Electricity, Wi-Fi &amp; Hardware Snapshots</h3>
+          <table><thead><tr><th>Time</th><th>Wall W</th><th>CPU</th><th>RAM</th><th>dGPU</th><th>Wi-Fi Link</th></tr></thead><tbody id="sysSnapLogs"></tbody></table>
+        </div>
+      </div>
+    </div>
+    </div><!-- /sys-main -->
+
+    <aside class="sys-side" id="sysSummary">
+      <h3>⚡ Quick Glance</h3>
+      <div class="glance" id="sysGlance"><div class="sub">Reading system…</div></div>
+    </aside>
+   </div><!-- /sys-wrap -->
+  </section>
 </main>
 <div class="toast" id="toast"></div>
 
@@ -165,12 +264,79 @@ const api = async (path, opts = {}) => {
 };
 function toast(msg) { const t = $("toast"); t.textContent = msg; t.classList.add("show"); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove("show"), 2200); }
 
+// The event stream pushes a snapshot every second, but the sensors behind it
+// only resample every ~2s, so most refreshes carry byte-identical text.
+// Assigning it anyway still tears down and rebuilds the subtree - that churn,
+// not layout instability, is what made the dashboard look jittery (90
+// mutations in 6s across 15 containers). Every live write goes through these
+// guards, which compare against the last string we wrote rather than against
+// innerHTML, whose serialized form can differ from the source and would never
+// match.
+function el_(target) { return typeof target === "string" ? $(target) : target; }
+function setHTML(target, html) {
+  const el = el_(target);
+  if (!el || el.__lastHTML === html) return;
+  el.__lastHTML = html;
+  el.innerHTML = html;
+}
+function setText(target, text) {
+  const el = el_(target);
+  if (!el) return;
+  text = String(text);
+  if (el.textContent !== text) el.textContent = text;
+}
+function setBar(target, pct) {
+  const el = el_(target);
+  if (!el) return;
+  const w = Math.max(0, Math.min(100, Number(pct) || 0)) + "%";
+  if (el.style.width !== w) el.style.width = w;
+}
+function setClass(target, cls) {
+  const el = el_(target);
+  if (el && el.className !== cls) el.className = cls;
+}
+
+// With the guards in place a gauge updates exactly once per real sample, so
+// it steps the full 2s delta in one frame. Easing the displayed number across
+// that gap turns the step into a glide; it always lands on the true value,
+// and a newer sample cancels the frame loop rather than racing it.
+const EASE_MS = 450;
+// Easing a raw number makes the digit count change up to 27 times per
+// transition, and every change shoves the text after it sideways - the ease
+// turns one nudge into a shimmer. Reserving a fixed box for the digits (ch
+// units, tabular figures) pins both edges, so only the glyphs move.
+function numSpan(txt) { return `<span class="num">${txt}</span>`; }
+function setGauge(target, value, render) {
+  const el = el_(target);
+  if (!el) return;
+  if (el.__raf) { cancelAnimationFrame(el.__raf); el.__raf = 0; }
+  const to = Number(value);
+  if (value == null || value === "" || !isFinite(to)) {
+    el.__num = undefined;
+    setHTML(el, render(numSpan(esc(value == null || value === "" ? "—" : value))));
+    return;
+  }
+  const dp = (String(value).split(".")[1] || "").length;
+  const from = isFinite(el.__num) ? el.__num : to;
+  el.__num = to;
+  if (from === to) { setHTML(el, render(numSpan(to.toFixed(dp)))); return; }
+  const t0 = performance.now();
+  const step = now => {
+    const q = Math.min(1, (now - t0) / EASE_MS);
+    const k = 1 - Math.pow(1 - q, 3);
+    setHTML(el, render(numSpan((from + (to - from) * k).toFixed(dp))));
+    el.__raf = q < 1 ? requestAnimationFrame(step) : 0;
+  };
+  el.__raf = requestAnimationFrame(step);
+}
+
 // Tabs
 document.querySelectorAll("nav button").forEach(b => b.onclick = () => {
   document.querySelectorAll("nav button").forEach(x => x.classList.toggle("active", x === b));
   document.querySelectorAll(".view").forEach(v => v.classList.toggle("active", v.id === b.dataset.view));
   if (b.dataset.view === "brain") loadMemory();
   if (b.dataset.view === "radar") loadHistory();
+  if (b.dataset.view === "system") loadSystemLogs();
 });
 
 // Bar chart (pure SVG)
@@ -195,16 +361,16 @@ const shortDate = d => d ? d.slice(5).replace("-", "/") : "";
 // Live stream
 let lastSessions = [];
 function renderVitals(v) {
-  $("vStreak").innerHTML = `${esc(v.focus_streak_mins)}<small>min</small>`;
+  setHTML("vStreak", `${esc(v.focus_streak_mins)}<small>min</small>`);
   const pct = Math.min(100, (v.focus_streak_mins % 20) / 20 * 100 || (v.focus_streak_mins ? 100 : 0));
-  $("streakBar").firstElementChild.style.width = pct + "%";
+  setBar($("streakBar").firstElementChild, pct);
   $("streakBar").classList.toggle("warn", v.focus_streak_mins >= 50);
-  $("streakHint").textContent = v.focus_streak_mins >= 50 ? "Time to stand up and stretch 🧘" : `Next eye break in ${20 - (v.focus_streak_mins % 20)} min`;
-  $("vToday").innerHTML = `${esc(v.total_focus_mins_today)}<small>min</small>`;
-  $("vBreaks").textContent = v.breaks_count;
-  $("vWater").innerHTML = `${esc(v.water_count)}<small>glasses</small>`;
-  $("vRest").innerHTML = v.rest_hours ? `${esc(v.rest_hours)}<small>h</small>` : "—";
-  $("vWake").textContent = v.wake_time ? `Woke at ${v.wake_time.slice(0, 5)}${v.sleep_deficit ? " · mild sleep debt" : ""}` : "Not tracked yet";
+  setText("streakHint", v.focus_streak_mins >= 50 ? "Time to stand up and stretch 🧘" : `Next eye break in ${20 - (v.focus_streak_mins % 20)} min`);
+  setHTML("vToday", `${esc(v.total_focus_mins_today)}<small>min</small>`);
+  setText("vBreaks", v.breaks_count);
+  setHTML("vWater", `${esc(v.water_count)}<small>glasses</small>`);
+  setHTML("vRest", v.rest_hours ? `${esc(v.rest_hours)}<small>h</small>` : "—");
+  setText("vWake", v.wake_time ? `Woke at ${v.wake_time.slice(0, 5)}${v.sleep_deficit ? " · mild sleep debt" : ""}` : "Not tracked yet");
   $("lateBanner").style.display = v.is_late_night ? "block" : "none";
 }
 
@@ -257,11 +423,145 @@ function connect() {
   es.onopen = () => { $("liveDot").classList.add("on"); $("liveText").textContent = "Live"; };
   es.onmessage = e => {
     const d = JSON.parse(e.data);
-    $("clock").textContent = new Date(d.time).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit", second: "2-digit" });
+    setText("clock", new Date(d.time).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit", second: "2-digit" }));
     renderVitals(d.vitals);
     renderSessions(d.sessions);
+    if (d.system) renderSystem(d.system);
   };
   es.onerror = () => { $("liveDot").classList.remove("on"); $("liveText").textContent = "Reconnecting…"; };
+}
+
+function renderSystem(sys) {
+  if (!sys || !sys.cpu) return;
+  const cpu = sys.cpu || {}, ram = sys.ram || {}, gpus = sys.gpus || [], wifi = sys.wifi || {}, sp = sys.storage_and_power || {};
+  const ghz = cpu.effective_turbo_clock_ghz || cpu.base_clock_ghz || 0;
+  setGauge("sysCpuVal", cpu.utility_percent, n => `${n}<small>% · ${esc(ghz)} GHz</small>`);
+  setBar("sysCpuBar", cpu.utility_percent);
+  setText("sysCpuSub", `${cpu.model || "CPU"} (${cpu.logical_processors || 0} threads) · Raw ${cpu.active_time_percent || 0}%`);
+
+  setGauge("sysRamVal", ram.in_use_gib, n => `${n}<small>/ ${esc(ram.usable_total_gib)} GiB (${esc(ram.usage_percent)}%)</small>`);
+  setBar("sysRamBar", ram.usage_percent);
+  setText("sysRamSub", `Installed ${ram.installed_gib}G (${ram.hardware_reserved_gib}G HW res) · Commit ${ram.commit_used_gib}/${ram.commit_limit_gib}G · Swap ~${ram.pagefile_spill_gib}G`);
+
+  const dgpu = gpus.find(g => g.nvidia_hardware) || gpus[1];
+  const igpu = gpus.find(g => g !== dgpu) || gpus[0];
+  if (dgpu && dgpu.nvidia_hardware) {
+    const nv = dgpu.nvidia_hardware;
+    setGauge("sysDgpuVal", nv.core_util_percent, n => `${n}<small>% · ${esc(nv.vram_used_mib)}/${esc(nv.vram_total_mib)} MiB</small>`);
+    setBar("sysDgpuBar", Math.max(Number(nv.core_util_percent) || 0, Number(nv.vram_percent) || 0));
+    setText("sysDgpuSub", `${dgpu.name} · ${nv.temperature_c}°C · ${nv.power_watts ?? "—"}W · ${nv.pstate} (${nv.pcie_link})`);
+  }
+  if (igpu) {
+    setGauge("sysIgpuVal", igpu.wddm_engine_peak_percent, n => `${n}<small>% · ${esc(igpu.wddm_shared_used_mib)}/${esc(igpu.wddm_shared_budget_mib)} MiB</small>`);
+    setBar("sysIgpuBar", igpu.wddm_engine_peak_percent);
+    setText("sysIgpuSub", `${igpu.name} (+${igpu.wddm_dedicated_used_mib} MiB dedicated)`);
+  }
+
+  if (wifi.connected) {
+    const ls = wifi.link_speed || {}, lt = wifi.live_traffic || {}, st = wifi.last_speed_test;
+    let html = `<div><b>${esc(wifi.ssid)}</b> — ${esc(wifi.adapter)} (IPv4: ${esc(wifi.ipv4_address || "N/A")})</div>`;
+    html += `<div>PHY Link: <b>Rx ${esc(ls.receive_mbps)} Mbps / Tx ${esc(ls.transmit_mbps)} Mbps</b> · Live NIC: <b>↓${esc(lt.rx_mbps)} Mbps / ↑${esc(lt.tx_mbps)} Mbps</b></div>`;
+    if (st && st.internet_speed) {
+      const bw = st.internet_speed, lat = st.latency || {};
+      html += `<div style="margin-top:4px;color:var(--mal)">Measured [${esc(st.tested_at)}]: <b>↓ ${esc(bw.download_wire_mbps)} Mbps</b> (Peak ${esc(bw.download_peak_wire_mbps)} Mbps) · <b>↑ ${esc(bw.upload_wire_mbps)} Mbps</b> (Peak ${esc(bw.upload_peak_wire_mbps)} Mbps) · Ping <b>${esc(lat.min_ms)} ms</b></div>`;
+    }
+    setHTML("sysWifiBox", html);
+    $("btnSpeedTest").disabled = !!wifi.speed_test_running;
+    setText("btnSpeedTest", wifi.speed_test_running ? "Testing…" : "Run Speed Test 📶");
+  } else {
+    setText("sysWifiBox", wifi.error || "Disconnected");
+  }
+
+  const drives = (sp.drives || []).map(d => `<div><b>Drive ${esc(d.drive)}</b>: ${esc(d.used_gib)} / ${esc(d.total_gib)} GiB (${esc(d.usage_percent)}%) — Free: ${esc(d.free_gib)} GiB</div>`).join("");
+  const io = sp.io || {}, pwr = sp.power || {};
+  setHTML("sysDiskBox", `${drives}<div>Live Disk I/O: Read <b>${esc(io.read_mbs || 0)} MB/s</b> · Write <b>${esc(io.write_mbs || 0)} MB/s</b> (${esc(io.active_percent || 0)}% Busy)${pwr.battery_percent != null ? ` · Battery ${esc(pwr.battery_percent)}%` : ""}</div>`);
+
+  const elec = sys.electricity || {}, epw = elec.power_breakdown_watts || {}, ece = elec.cumulative_energy || {}, ecost = elec.electricity_cost_and_projections || {}, ebat = elec.battery_hardware || {}, eled = elec.ledger || {};
+  const powerByApp = Object.fromEntries((elec.top_applications_by_power || []).map(a => [a.name, a.total_watts]));
+  if (epw.estimated_wall_socket_ac_w != null) {
+    const bTxt = epw.lcd_brightness_percent != null ? `${epw.lcd_brightness_percent}%` : "auto";
+    const vrmFan = ((Number(epw.vrm_switching_loss_w) || 0) + (Number(epw.fans_and_ec_w) || 0)).toFixed(2);
+    let ehtml = `<div>Wall Socket AC: <b>~${esc(epw.estimated_wall_socket_ac_w)} W</b> (${esc(epw.ac_adapter_efficiency_percent || 88)}% Eff) · Laptop DC: <b>${esc(epw.total_dc_system_w)} W</b> · Silicon: <b>${esc(epw.measured_silicon_total_w)} W</b> (CPU ${esc(epw.cpu_package_total_w)} W + dGPU ${esc(epw.dgpu_nvidia_w)} W) · Dynamic Chassis: <b>${esc(epw.chassis_display_ram_nvme_est_w)} W</b> (LCD@${esc(bTxt)} ${esc(epw.display_panel_w)}W, DDR5 ${esc(epw.ddr5_memory_w)}W, SSD+WiFi ${esc(epw.nvme_and_wifi_w)}W, VRM+Fan ${esc(vrmFan)}W)</div>`;
+    if (eled.today_date) {
+      ehtml += `<div style="color:var(--mal)">True Integrated Ledger — Today (${esc(eled.today_date)}): <b>${esc(eled.today_wall_wh)} Wh (${esc(eled.today_wall_kwh)} kWh · ₹${esc(eled.today_cost_inr)} / $${esc(eled.today_cost_usd)})</b> · True Avg: <b>${esc(eled.today_avg_wall_watts)} W</b> (Peak ${esc(eled.today_peak_wall_watts)} W) · 30-Day Total: <b>${esc(eled.month_wall_wh)} Wh (${esc(eled.month_wall_kwh)} kWh · ₹${esc(eled.month_cost_inr)})</b> · Time-Weighted 8h/d Monthly: <b>${esc(eled.time_weighted_monthly_8h_kwh)} kWh/mo (₹${esc(eled.time_weighted_monthly_8h_cost_inr)} / $${esc(eled.time_weighted_monthly_8h_cost_usd)})</b></div>`;
+    } else {
+      ehtml += `<div>Cumulative Silicon Energy: <b>${esc(ece.silicon_counters_total_wh)} Wh (${esc(ece.silicon_counters_total_kwh)} kWh)</b> · Burn: <b>₹${esc(ecost.cost_per_hour_inr)}/hr</b> (${esc(ecost.current_kwh_per_hour)} kWh/hr, CO2 ${esc(ecost.co2_grams_per_hour)} g/hr)</div>`;
+    }
+    if (ebat.present) {
+      ehtml += `<div>ACPI Smart Battery: <b>${esc(ebat.status_text)}</b> · Stored: <b>${esc(ebat.current_capacity_wh)} / ${esc(ebat.full_charged_capacity_wh)} Wh (${esc(ebat.charge_percent)}%)</b> @ ${esc(ebat.voltage_v)} V · Health: <b>${esc(ebat.health_percent)}%</b> (${esc(ebat.wear_percent)}% wear, Design ${esc(ebat.design_capacity_wh)} Wh → Full ${esc(ebat.full_charged_capacity_wh)} Wh, ${esc(ebat.cycle_count)} cycles, ${esc(ebat.chemistry)})</div>`;
+    }
+    setHTML("sysElecBox", ehtml);
+  }
+
+  setHTML("sysRamProcs", (sys.top_applications_by_ram || []).map(a => `<tr><td><b>${esc(a.name)}</b></td><td>${esc(a.process_count)}</td><td>${esc(a.private_ws_mib)} M</td><td>${esc(a.commit_mib)} M</td><td>${esc(a.cpu_percent)}%</td><td>${esc(a.gpu_dedicated_mib)} M</td><td>${esc(powerByApp[a.name] ?? 0)} W</td></tr>`).join(""));
+  setHTML("sysGpuProcs", (sys.top_processes_by_gpu || []).map(p => `<tr><td>${esc(p.pid)}</td><td><b>${esc(p.name)}</b></td><td>${esc(p.gpu_util_percent)}%</td><td>${esc(p.gpu_dedicated_mib)} M</td><td>${esc(p.gpu_breakdown)}</td></tr>`).join(""));
+  renderSysSummary(sys);
+}
+
+
+function renderSysSummary(sys) {
+  const el = $("sysGlance");
+  if (!el || !sys || !sys.cpu) return;
+  const cpu = sys.cpu || {}, ram = sys.ram || {}, gpus = sys.gpus || [], wifi = sys.wifi || {};
+  const elec = sys.electricity || {}, epw = elec.power_breakdown_watts || {}, ebat = elec.battery_hardware || {}, eled = elec.ledger || {};
+
+  const num = v => v == null || v === "" ? null : Number(v);
+  const tier = (v, warn, bad) => { const n = num(v); if (n == null) return ""; return n >= bad ? "bad" : (n >= warn ? "warn" : "ok"); };
+
+  const rows = [];
+  const cpuPct = cpu.utility_percent;
+  rows.push({ key: "cpu", lbl: "CPU", num: cpuPct, unit: "%", cls: tier(cpuPct, 70, 90) });
+  const ramPct = ram.usage_percent;
+  rows.push({ key: "ram", lbl: "Memory", num: ramPct, unit: "%", cls: tier(ramPct, 75, 90) });
+  const dgpu = gpus.find(g => g.nvidia_hardware) || null;
+  const dPct = dgpu && dgpu.nvidia_hardware ? dgpu.nvidia_hardware.core_util_percent : null;
+  rows.push({ key: "gpu", lbl: "GPU", num: dPct, unit: "%", cls: tier(dPct, 60, 85) });
+  const wifiOk = !!(wifi && (wifi.connected || wifi.ssid || wifi.link_mbps));
+  rows.push({ key: "wifi", lbl: "Wi-Fi", cls: wifiOk ? "ok" : "bad",
+    html: wifiOk ? `<span class="ssid">${esc(wifi.ssid || "Connected")}</span>` : "Off" });
+  rows.push({ key: "watt", lbl: "Wall power", num: epw.estimated_wall_socket_ac_w, unit: "W", cls: "" });
+  if (ebat.present) {
+    const bp = num(ebat.charge_percent);
+    rows.push({ key: "bat", lbl: "Battery", num: ebat.charge_percent, unit: "%", cls: bp == null ? "" : (bp <= 20 ? "warn" : "ok") });
+  }
+  if (eled.today_wall_wh != null) {
+    rows.push({ key: "wh", lbl: "Today energy", num: eled.today_wall_wh, unit: "Wh", cls: "" });
+  }
+
+  // The row skeleton is built only when the set of rows itself changes (a
+  // battery appearing, say). Rebuilding it every second would discard the
+  // value nodes mid-animation and put the churn straight back.
+  const shape = rows.map(r => r.key).join("|");
+  if (el.__shape !== shape) {
+    el.__shape = shape;
+    el.innerHTML = rows.map(r => `<div class="g"><span class="lbl">${esc(r.lbl)}</span><span class="val" data-k="${esc(r.key)}"></span></div>`).join("");
+  }
+  for (const r of rows) {
+    const v = el.querySelector(`.val[data-k="${r.key}"]`);
+    if (!v) continue;
+    setClass(v, ("val " + r.cls).trim());
+    if (r.html != null) setHTML(v, r.html);
+    else setGauge(v, r.num, n => `${n}<small>${esc(r.unit)}</small>`);
+  }
+}
+
+
+
+async function runSpeedTest() {
+  $("btnSpeedTest").disabled = true;
+  await api("/api/system/speedtest", { method: "POST" });
+  toast("Running live Wi-Fi speed test… 📶");
+  setTimeout(loadSystemLogs, 8500);
+}
+
+async function loadSystemLogs() {
+  try {
+    const d = await api("/api/system/logs?limit=15&speed_limit=10");
+    const s = d.summary || {};
+    $("sysLogSummary").innerHTML = `Stored (last ${esc(d.retention_days)} days): <b>${esc(s.total_snapshots)}</b> periodic 60s snapshots · <b>${esc(s.total_speed_tests)}</b> Wi-Fi speed tests · <b>${esc(s.electricity_days_logged)}</b> daily kWh ledger days · 30d Avg Power: <b>${esc(s.avg_wall_watts)} W</b> (Peak ${esc(s.max_wall_watts)} W) · 30d Avg RAM: <b>${esc(s.avg_ram_pct)}%</b>`;
+    $("sysWifiLogs").innerHTML = (d.wifi_speed_logs || []).map(w => `<tr><td>${esc((w.timestamp || "").slice(5).replace("T", " "))}</td><td>${esc(w.ssid || "—")}</td><td><b>${esc(w.download_wire_mbps)} M</b></td><td>${esc(w.upload_wire_mbps)} M</td><td>${esc(w.ping_min_ms ?? "—")} ms</td></tr>`).join("") || '<tr><td colspan="5" class="sub">No speed tests logged yet.</td></tr>';
+    $("sysSnapLogs").innerHTML = (d.telemetry_logs || []).slice(0, 12).map(t => `<tr><td>${esc((t.timestamp || "").slice(5).replace("T", " "))}</td><td><b>${esc(t.wall_ac_watts)} W</b></td><td>${esc(t.cpu_utility_pct)}%</td><td>${esc(t.ram_usage_pct)}%</td><td>${esc(t.dgpu_util_pct)}% · ${esc(t.dgpu_temp_c)}°C</td><td>${esc(t.wifi_rx_link_mbps)} M</td></tr>`).join("") || '<tr><td colspan="6" class="sub">Collecting first snapshot…</td></tr>';
+  } catch (_) {}
 }
 
 // Actions
