@@ -68,28 +68,25 @@ def isolate_ui_io(request, monkeypatch):
     monkeypatch.setattr(opencode_sessions, "query_sessions", lambda *args, **kwargs: [])
 
 
-@pytest.fixture(scope="session")
-def profile_db_template(tmp_path_factory):
-    """One empty, fully migrated profile database, copied per test because
-    running the migrations 900 times would dominate the suite."""
+@pytest.fixture(scope="session", autouse=True)
+def profile_db_guard(tmp_path_factory):
+    """Keeps the whole run off the real profile database.
+
+    Session-wide, because some tests leave a background thread running: with a
+    per-test redirect alone, the real path came back for a moment between two
+    tests and such a thread could catch it. Yields the empty, migrated
+    template each test copies, and the list of attempts on the real file."""
     from companion.brain import memory
 
-    path = tmp_path_factory.mktemp("profile") / "template.db"
-    memory.init_db(db_path=path)
-    return path
-
-
-@pytest.fixture(autouse=True)
-def isolate_profile_db(monkeypatch, tmp_path_factory, profile_db_template):
-    """Points the default profile database at a throwaway copy and fails any
-    test that still opens the real one. Failing at teardown as well as raising
-    matters: much of the companion swallows database errors by design, so the
-    exception alone could vanish and leave the leak unnoticed."""
-    from companion.brain import memory
+    folder = tmp_path_factory.mktemp("profile")
+    template = folder / "template.db"
+    memory.init_db(db_path=template)
+    between_tests = folder / "between_tests.db"
+    shutil.copyfile(template, between_tests)
 
     real_path = memory.DB_PATH.resolve()
-    opened_real = []
     real_connect = sqlite3.connect
+    opened_real = []
 
     def guarded_connect(database, *args, **kwargs):
         name = str(database)
@@ -100,10 +97,25 @@ def isolate_profile_db(monkeypatch, tmp_path_factory, profile_db_template):
             raise AssertionError(f"test opened the real profile database: {name}")
         return real_connect(database, *args, **kwargs)
 
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(memory, "DB_PATH", between_tests)
+        patch.setattr(sqlite3, "connect", guarded_connect)
+        yield template, opened_real
+
+
+@pytest.fixture(autouse=True)
+def isolate_profile_db(monkeypatch, tmp_path_factory, profile_db_guard):
+    """Gives each test its own profile database, and fails it if the real one
+    was opened. Checking at teardown matters: much of the companion swallows
+    database errors by design, so the guard's exception alone could vanish."""
+    from companion.brain import memory
+
+    template, opened_real = profile_db_guard
+    # Copied, because running the migrations 900 times would dominate the suite.
     test_db = tmp_path_factory.mktemp("profile") / "test_profile.db"
-    shutil.copyfile(profile_db_template, test_db)
+    shutil.copyfile(template, test_db)
     monkeypatch.setattr(memory, "DB_PATH", test_db)
-    monkeypatch.setattr(sqlite3, "connect", guarded_connect)
+    opened_real.clear()
     yield
     assert not opened_real, "test opened the real profile database"
 
