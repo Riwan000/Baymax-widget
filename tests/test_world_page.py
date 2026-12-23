@@ -55,6 +55,14 @@ def test_project_names_never_reach_the_page_as_markup():
         assert not re.search(r"innerHTML|outerHTML|insertAdjacentHTML", module.read_text(encoding="utf-8")), module.name
 
 
+def test_the_webgl_canvas_is_never_put_on_the_page():
+    # Shown directly it blinks, and only on the real screen, so nothing else
+    # here would notice.
+    source = (WORLD / "main.js").read_text(encoding="utf-8")
+    assert not re.search(r"append\w*\(renderer\.domElement", source)
+    assert "screen.show()" in source[source.index("renderer.render("):][:200]
+
+
 def flags_in_world_window(**env):
     code = "import os; from companion.dashboard import world_window; print(os.environ['QTWEBENGINE_CHROMIUM_FLAGS'])"
     result = subprocess.run(

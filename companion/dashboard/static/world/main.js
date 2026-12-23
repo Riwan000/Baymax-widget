@@ -21,8 +21,31 @@ function notice(text) {
   $("notice").hidden = !text;
 }
 
+// The WebGL canvas is never put on the page. QtWebEngine often showed it before
+// the GPU had finished, or on refreshes the frame rate cap skipped, and the
+// scene vanished for a moment: 43 blinks in 6 seconds. A plain canvas holding a
+// copy of the last finished frame has nothing to race with. Grabs made inside
+// the app never showed the blinking, so check for it on the real screen.
+function createScreen(renderer) {
+  const canvas = document.createElement("canvas");
+  // willReadFrequently keeps this canvas in ordinary memory, off the GPU.
+  const context = canvas.getContext("2d", { alpha: false, willReadFrequently: true });
+  return {
+    canvas,
+    resize(width, height) {
+      renderer.setSize(width, height, false);
+      canvas.width = renderer.domElement.width;
+      canvas.height = renderer.domElement.height;
+    },
+    // Must run straight after render(), before the browser clears its buffer.
+    show: () => context.drawImage(renderer.domElement, 0, 0),
+  };
+}
+
 function start(renderer) {
   const view = $("view");
+  const screen = createScreen(renderer);
+  view.append(screen.canvas);
   const world = createScene(renderer);
   const labels = createLabels($("labels"));
   let hovered = null;
@@ -41,14 +64,14 @@ function start(renderer) {
     const pointer = new THREE.Vector2((x / view.clientWidth) * 2 - 1, 1 - (y / view.clientHeight) * 2);
     return world.pick(pointer, rig.camera);
   };
-  const rig = createCamera(renderer.domElement, {
+  const rig = createCamera(screen.canvas, {
     onChange: wake,
     reducedMotion: () => motion.matches,
     onHover(x, y) {
       const next = pickAt(x, y);
       if (next === hovered) return;
       hovered = next;
-      renderer.domElement.style.cursor = next ? "pointer" : "grab";
+      screen.canvas.style.cursor = next ? "pointer" : "grab";
       wake();
     },
     onClick(x, y) {
@@ -66,7 +89,7 @@ function start(renderer) {
   const frameWorld = snap => rig.frame(world.landmarks(), $("panel")?.offsetWidth ?? 0, { snap });
 
   function resize() {
-    renderer.setSize(view.clientWidth, view.clientHeight);
+    screen.resize(view.clientWidth, view.clientHeight);
     frameWorld(true);
     wake();
   }
@@ -86,6 +109,8 @@ function start(renderer) {
     const moving = rig.update(dt);
     const busy = world.animate(time / 1000, dt, motion.matches);
     renderer.render(world.scene, rig.camera);
+    // A lost context renders nothing; keep the last good picture instead.
+    if (!contextLost) screen.show();
     stats.labels = labels.update({
       projects: world.projects, buildings: world.buildings, camera: rig.camera,
       width: view.clientWidth, height: view.clientHeight, picked: new Set([hovered, selected]),
@@ -197,6 +222,5 @@ try {
 if (renderer) {
   renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  $("view").append(renderer.domElement);
   start(renderer);
 }
