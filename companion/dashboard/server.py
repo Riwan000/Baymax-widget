@@ -9,14 +9,20 @@ hostile page read the responses. LocalOnlyGuard therefore enforces, on every
 request:
   - a Host allow-list (127.0.0.1:<port>, localhost:<port>), which is what
     defeats DNS rebinding (the browser sends the attacker's hostname);
-  - a per-launch random token on every route except / and /api/ping, sent as
-    the X-Rafiq-Token header (or ?token= for /api/events only, because
-    EventSource cannot set headers). It reaches the real UI by being injected
-    into index.html, which only a correct-Host request can load;
+  - a per-launch random token on every route except /, /world, /api/ping and
+    the World's static assets, sent as the X-Rafiq-Token header (or ?token=
+    for /api/events only, because EventSource cannot set headers). It reaches
+    the real UI by being injected into the two pages, which only a
+    correct-Host request can load. The assets are exempt because
+    <script type="module"> and import cannot send headers either; they are
+    the same public source files for everyone and never contain the token;
   - for state-changing methods, a present Origin header must be ours.
 
 Endpoints:
     GET  /                              Mission Control UI
+    GET  /world                         Rafiq World page
+    GET  /world/{name}                  the World's own .js / .css / .json files
+    GET  /api/world                     the World model: projects, workers, totals
     GET  /api/ping                      liveness probe (used by the app window)
     GET  /api/snapshot                  sessions + health in one payload
     GET  /api/events                    Server-Sent Events stream of snapshots (1s)
@@ -52,12 +58,12 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
+from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 import permission_delivery
 import status_store
-from companion import personal_os, personal_os_llm
+from companion import personal_os, personal_os_llm, world_sources
 from companion.brain import knowledge, memory
 from companion.dashboard import DEFAULT_PORT
 from companion.dashboard.icon import HEAD_FACE_PATH
@@ -72,13 +78,57 @@ STATIC_DIR = Path(__file__).resolve().parent / "static"
 # cached HTML with the routes that were registered alongside it removes the
 # whole failure mode - a stale daemon now simply serves its own older page.
 INDEX_HTML = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+WORLD_DIR = STATIC_DIR / "world"
+WORLD_PAGE_NAME = "index.html"
+# Hardcoded because mimetypes reads the Windows registry, where another program
+# can have remapped .js to text/plain; with nosniff the browser would then
+# refuse to run every module.
+WORLD_CONTENT_TYPES = {
+    ".js": "text/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
+}
+
+
+def load_world_files(folder):
+    """Reads the World page and its assets into {name: bytes}.
+
+    Read up front for the same reason as INDEX_HTML. It also means a request
+    only ever picks a key of this dict and never becomes a file path, so there
+    is nothing for a path traversal to reach. A missing folder or unreadable
+    file costs the World, not Mission Control and its approve buttons.
+    """
+    files = {}
+    try:
+        entries = sorted(folder.iterdir())
+    except OSError:
+        return files
+    for entry in entries:
+        if entry.name != WORLD_PAGE_NAME and entry.suffix not in WORLD_CONTENT_TYPES:
+            continue
+        try:
+            files[entry.name] = entry.read_bytes()
+        except OSError:
+            continue
+    return files
+
+
+def compute_source_hash(index_html, world_files):
+    digest = hashlib.sha1(Path(__file__).read_bytes() + index_html.encode("utf-8"))
+    for name, data in sorted(world_files.items()):
+        # The length keeps names and contents from running into each other, so
+        # moving bytes from one file to the next still changes the hash.
+        digest.update(f"\0{name}\0{len(data)}\0".encode("utf-8"))
+        digest.update(data)
+    return digest.hexdigest()[:12]
+
+
+WORLD_FILES = load_world_files(WORLD_DIR)
 # Identifies the exact code this process is running; /api/ping reports it and
 # app_window.py compares it against its own. A Mission Control window opened
 # after an edit therefore notices it is being served by a daemon that predates
 # it, instead of driving a UI full of endpoints that do not exist yet.
-SOURCE_HASH = hashlib.sha1(
-    Path(__file__).read_bytes() + INDEX_HTML.encode("utf-8")
-).hexdigest()[:12]
+SOURCE_HASH = compute_source_hash(INDEX_HTML, WORLD_FILES)
 SSE_INTERVAL_SECONDS = 1.0
 
 TOKEN_HEADER = "x-rafiq-token"
@@ -89,18 +139,44 @@ FACE_PLACEHOLDER = "__RAFIQ_FACE__"
 # before the widget's first launch). Kept identical to the old header art so a
 # missing file degrades to the previous look instead of a broken image.
 FACE_FALLBACK = '<div class="face"><i></i></div>'
-# Deny by default: everything needs the token except these exact paths. The
-# index has to be reachable to hand the token out; ping lets app_window.py (a
-# separate process with no token) probe liveness and returns nothing private.
-TOKEN_EXEMPT_PATHS = frozenset({"/", "/api/ping"})
+# Deny by default: everything needs the token except these exact paths (and the
+# exact World asset paths, see LocalOnlyGuard). The two pages have to be
+# reachable to hand the token out; ping lets app_window.py (a separate process
+# with no token) probe liveness and returns nothing private.
+TOKEN_EXEMPT_PATHS = frozenset({"/", "/world", "/api/ping"})
 QUERY_TOKEN_PATHS = frozenset({"/api/events"})
 SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+WORLD_METHODS = ("GET", "HEAD")
 INDEX_SECURITY_HEADERS = {
     "Cache-Control": "no-store",
     # The page carries the token and approve buttons: no framing (clickjacking)
     # and no Referer leaking it anywhere.
     "X-Frame-Options": "DENY",
     "Content-Security-Policy": "frame-ancestors 'none'",
+    "Referrer-Policy": "no-referrer",
+}
+WORLD_PAGE_HEADERS = {
+    **INDEX_SECURITY_HEADERS,
+    "X-Content-Type-Options": "nosniff",
+    # The World draws project and session names it did not write. If one ever
+    # reaches the markup unescaped, this keeps it from running a script or
+    # sending the token elsewhere. Only style *attributes* may be inline: the
+    # page positions its labels with them.
+    "Content-Security-Policy": "; ".join((
+        "default-src 'none'",
+        "script-src 'self'",
+        "style-src 'self'",
+        "style-src-attr 'unsafe-inline'",
+        "img-src 'self' blob: data:",
+        "connect-src 'self'",
+        "base-uri 'none'",
+        "form-action 'none'",
+        "frame-ancestors 'none'",
+    )),
+}
+WORLD_ASSET_HEADERS = {
+    "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "no-referrer",
 }
 
@@ -346,6 +422,11 @@ class LocalOnlyGuard:
         self.hosts = allowed_hosts(port)
         self.origins = allowed_origins(port)
         self.token = token.encode("utf-8")
+        # Whole paths, never a "/world/" prefix: a prefix would also exempt
+        # names that do not exist and any route added below it later.
+        self.world_asset_paths = frozenset(
+            f"/world/{name}" for name in WORLD_FILES if name != WORLD_PAGE_NAME
+        )
 
     async def __call__(self, scope, receive, send):
         if scope["type"] == "lifespan":
@@ -383,6 +464,8 @@ class LocalOnlyGuard:
         path = scope.get("path", "")
         if path in TOKEN_EXEMPT_PATHS:
             return None
+        if path in self.world_asset_paths and scope.get("method") in WORLD_METHODS:
+            return None
         supplied = headers.get(TOKEN_HEADER, [""])[0]
         if not supplied and path in QUERY_TOKEN_PATHS:
             query = parse_qs((scope.get("query_string") or b"").decode("latin-1"))
@@ -414,6 +497,14 @@ def render_index(token):
     )
 
 
+def render_world_page(token):
+    """None when there is no page to serve."""
+    page = WORLD_FILES.get(WORLD_PAGE_NAME)
+    if page is None:
+        return None
+    return page.decode("utf-8", errors="replace").replace(TOKEN_PLACEHOLDER, token)
+
+
 # --- App ---------------------------------------------------------------------
 
 def create_app(port=None, token=None):
@@ -432,6 +523,28 @@ def create_app(port=None, token=None):
     @app.get("/")
     def index():
         return HTMLResponse(render_index(token), headers=INDEX_SECURITY_HEADERS)
+
+    @app.api_route("/world", methods=list(WORLD_METHODS))
+    def world_page():
+        html = render_world_page(token)
+        if html is None:
+            raise HTTPException(404, "the World page is not installed")
+        return HTMLResponse(html, headers=WORLD_PAGE_HEADERS)
+
+    @app.api_route("/world/{name}", methods=list(WORLD_METHODS))
+    def world_asset(name: str):
+        # The page itself is only served by /world, which fills in the token.
+        if name == WORLD_PAGE_NAME or name not in WORLD_FILES:
+            raise HTTPException(404, "not found")
+        return Response(
+            WORLD_FILES[name],
+            media_type=WORLD_CONTENT_TYPES[Path(name).suffix],
+            headers=WORLD_ASSET_HEADERS,
+        )
+
+    @app.get("/api/world")
+    def world():
+        return world_sources.get_world()
 
     @app.get("/api/ping")
     def ping():
