@@ -38,7 +38,7 @@ def get_windows_idle_seconds() -> float:
 class CircadianTracker:
     """Tracks sleep and wake times, detects morning awakening and late-night coding."""
 
-    def __init__(self, db_path=memory.DB_PATH):
+    def __init__(self, db_path=None):
         self.db_path = db_path
         self._last_alerted_late_night = None
 
@@ -127,7 +127,7 @@ class CircadianTracker:
 class ErgonomicsTracker:
     """Tracks continuous screen focus streaks, eye strain (20-20-20), posture, and breaks."""
 
-    def __init__(self, db_path=memory.DB_PATH):
+    def __init__(self, db_path=None):
         self.db_path = db_path
         self.focus_streak_mins = 0
         self.total_focus_mins_today = 0
@@ -260,7 +260,7 @@ class FrustrationDetector:
 class HealthManager:
     """Unified healthcare manager coordinating circadian, ergonomics, and frustration sensors."""
 
-    def __init__(self, db_path=memory.DB_PATH):
+    def __init__(self, db_path=None):
         self.db_path = db_path
         self.circadian = CircadianTracker(db_path=db_path)
         self.ergonomics = ErgonomicsTracker(db_path=db_path)

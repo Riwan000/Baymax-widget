@@ -1,3 +1,5 @@
+import shutil
+import sqlite3
 import sys
 from pathlib import Path
 
@@ -64,6 +66,46 @@ def isolate_ui_io(request, monkeypatch):
     # unless a test opts in; no window test should see live sessions on this PC.
     import opencode_sessions
     monkeypatch.setattr(opencode_sessions, "query_sessions", lambda *args, **kwargs: [])
+
+
+@pytest.fixture(scope="session")
+def profile_db_template(tmp_path_factory):
+    """One empty, fully migrated profile database, copied per test because
+    running the migrations 900 times would dominate the suite."""
+    from companion.brain import memory
+
+    path = tmp_path_factory.mktemp("profile") / "template.db"
+    memory.init_db(db_path=path)
+    return path
+
+
+@pytest.fixture(autouse=True)
+def isolate_profile_db(monkeypatch, tmp_path_factory, profile_db_template):
+    """Points the default profile database at a throwaway copy and fails any
+    test that still opens the real one. Failing at teardown as well as raising
+    matters: much of the companion swallows database errors by design, so the
+    exception alone could vanish and leave the leak unnoticed."""
+    from companion.brain import memory
+
+    real_path = memory.DB_PATH.resolve()
+    opened_real = []
+    real_connect = sqlite3.connect
+
+    def guarded_connect(database, *args, **kwargs):
+        name = str(database)
+        if real_path.name in name and (
+            name.startswith("file:") or Path(name).resolve() == real_path
+        ):
+            opened_real.append(name)
+            raise AssertionError(f"test opened the real profile database: {name}")
+        return real_connect(database, *args, **kwargs)
+
+    test_db = tmp_path_factory.mktemp("profile") / "test_profile.db"
+    shutil.copyfile(profile_db_template, test_db)
+    monkeypatch.setattr(memory, "DB_PATH", test_db)
+    monkeypatch.setattr(sqlite3, "connect", guarded_connect)
+    yield
+    assert not opened_real, "test opened the real profile database"
 
 
 @pytest.fixture(autouse=True)

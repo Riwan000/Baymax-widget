@@ -111,7 +111,7 @@ def upsert_project(
     parked_until="",
     park_reason="",
     swap_out_slug=None,
-    db_path=memory.DB_PATH,
+    db_path=None,
 ):
     """Creates or updates a project while enforcing the max-3-active firewall.
 
@@ -162,7 +162,7 @@ def set_project_state(
     parked_until="",
     park_reason="",
     swap_out_slug=None,
-    db_path=memory.DB_PATH,
+    db_path=None,
 ):
     """Moves an existing project between firewall states."""
     if state not in VALID_PROJECT_STATES:
@@ -189,7 +189,7 @@ def set_project_state(
     )
 
 
-def park_project(slug, parked_until="", park_reason="", db_path=memory.DB_PATH):
+def park_project(slug, parked_until="", park_reason="", db_path=None):
     """Moves a project to 'incubation' with an optional wake-up date and reason."""
     return set_project_state(
         slug,
@@ -200,7 +200,7 @@ def park_project(slug, parked_until="", park_reason="", db_path=memory.DB_PATH):
     )
 
 
-def _enforce_active_cap(entering_slug, swap_out_slug=None, db_path=memory.DB_PATH):
+def _enforce_active_cap(entering_slug, swap_out_slug=None, db_path=None):
     active = memory.list_pos_projects(state="active", db_path=db_path)
     active_slugs = [p["slug"] for p in active if p["slug"] != entering_slug]
     if len(active_slugs) < MAX_ACTIVE_PROJECTS:
@@ -225,7 +225,7 @@ def _enforce_active_cap(entering_slug, swap_out_slug=None, db_path=memory.DB_PAT
     )
 
 
-def list_projects(state=None, include_stage=False, db_path=memory.DB_PATH):
+def list_projects(state=None, include_stage=False, db_path=None):
     """Lists projects, optionally attaching read-only engineer-harness stage info."""
     rows = memory.list_pos_projects(state=state, db_path=db_path)
     if include_stage:
@@ -244,7 +244,7 @@ def capture_idea(
     suggested_project="",
     parked_until="",
     park_reason="",
-    db_path=memory.DB_PATH,
+    db_path=None,
 ):
     """Captures an uncommitted idea into the inbox without touching active work."""
     cleaned = (title or "").strip()
@@ -264,7 +264,7 @@ def capture_idea(
     )
 
 
-def review_idea(idea_id, status, parked_until="", park_reason="", db_path=memory.DB_PATH):
+def review_idea(idea_id, status, parked_until="", park_reason="", db_path=None):
     """Moves an idea to inbox, promoted, deferred (parked), or dropped."""
     if status not in VALID_IDEA_STATUSES:
         raise ValueError(f"Invalid idea status: {status}")
@@ -282,7 +282,7 @@ def review_idea(idea_id, status, parked_until="", park_reason="", db_path=memory
     return updated
 
 
-def park_idea(idea_id, parked_until="", park_reason="", db_path=memory.DB_PATH):
+def park_idea(idea_id, parked_until="", park_reason="", db_path=None):
     """Parks an idea as 'deferred' until a wake-up date or condition."""
     return review_idea(
         idea_id,
@@ -293,7 +293,7 @@ def park_idea(idea_id, parked_until="", park_reason="", db_path=memory.DB_PATH):
     )
 
 
-def get_due_for_review(as_of=None, db_path=memory.DB_PATH):
+def get_due_for_review(as_of=None, db_path=None):
     """Returns parked projects and deferred ideas whose wake-up date has arrived.
 
     Items with a future parked_until date stay out of sight until Sunday review
@@ -329,7 +329,7 @@ def compute_priority_score(impact=3, alignment=3, urgency=3, effort=3):
     return round((i * a * u) / float(e), 2)
 
 
-def get_daily_plan(date_str=None, db_path=memory.DB_PATH):
+def get_daily_plan(date_str=None, db_path=None):
     """Returns the daily commitment rule view: 1 primary + up to 2 supporting tasks.
 
     Blocked tasks (non-empty blocker) are kept visible in their own list instead
@@ -435,7 +435,7 @@ def save_handoff(
     next_action="",
     relevant_files="",
     resume_cost="low",
-    db_path=memory.DB_PATH,
+    db_path=None,
     mirror_dir=None,
 ):
     """Saves a project session handoff snapshot and refreshes its STATE.md mirror."""
@@ -459,7 +459,7 @@ def save_handoff(
     return snap
 
 
-def build_task_contract(todo_id, acceptance_criteria=None, db_path=memory.DB_PATH):
+def build_task_contract(todo_id, acceptance_criteria=None, db_path=None):
     """Builds a bounded YAML agent task contract from a todo item and its STATE.md."""
     todos = memory.get_todos(status="open", date_str=None, db_path=db_path)
     item = next((t for t in todos if t["id"] == int(todo_id)), None)
@@ -505,7 +505,7 @@ def build_task_contract(todo_id, acceptance_criteria=None, db_path=memory.DB_PAT
     }
 
 
-def build_weekly_review_context(as_of=None, db_path=memory.DB_PATH):
+def build_weekly_review_context(as_of=None, db_path=None):
     """Collects structured markdown context for weekly reviews (CLI & Ollama)."""
     active = list_projects(state="active", include_stage=True, db_path=db_path)
     due = get_due_for_review(as_of=as_of, db_path=db_path)
@@ -601,7 +601,7 @@ def _render_project_state_md(project, snapshot):
     return "\n".join(lines) + "\n"
 
 
-def export_mirrors(mirror_dir=DEFAULT_MIRROR_DIR, db_path=memory.DB_PATH):
+def export_mirrors(mirror_dir=DEFAULT_MIRROR_DIR, db_path=None):
     """Writes OPERATING_RULES.md, PROJECT_REGISTRY.md, INBOX.md, and STATE.md mirrors.
 
     Never raises on filesystem errors so callers never lose a database write.
@@ -669,7 +669,7 @@ def export_mirrors(mirror_dir=DEFAULT_MIRROR_DIR, db_path=memory.DB_PATH):
 # --- Drift Warnings & Known Project Discovery ------------------------------
 
 
-def find_parked_session_warnings(sessions, db_path=memory.DB_PATH):
+def find_parked_session_warnings(sessions, db_path=None):
     """Returns gentle warnings for live sessions running inside parked projects.
 
     Never raises or blocks anything: it only compares already-known session
@@ -720,7 +720,7 @@ def find_parked_session_warnings(sessions, db_path=memory.DB_PATH):
     return warnings
 
 
-def get_known_projects(recent_projects_list=None, db_path=memory.DB_PATH):
+def get_known_projects(recent_projects_list=None, db_path=None):
     """Combines Personal OS projects and recent repo paths for UI dropdowns."""
     merged = {}
     for p in memory.list_pos_projects(db_path=db_path):

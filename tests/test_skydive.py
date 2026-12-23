@@ -386,6 +386,8 @@ def test_vision_llm_uses_ollama_when_no_api_key_or_on_cloud_error(monkeypatch):
 
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+    # A $0 balance cached by an earlier test makes auto mode skip OpenRouter.
+    monkeypatch.setattr(openrouter_credits, "_cached_result", {})
     monkeypatch.setattr(openrouter_credits, "get_api_key", lambda: "")
     monkeypatch.setattr(
         vision_llm, "get_available_local_models", lambda *_a: ["qwen3:8b", "phi4-mini:latest"]

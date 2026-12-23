@@ -1068,7 +1068,7 @@ def _search_notion_uncached(api_token, search_term, limit, timeout):
 # 4. RAFIQ SQLITE DEVELOPER BRAIN (developer_profile.db)
 # =============================================================================
 
-def search_sqlite_brain(query, limit=10, db_path=memory.DB_PATH):
+def search_sqlite_brain(query, limit=10, db_path=None):
     """Searches Rafiq's SQLite memory across developer_notes, architecture_ideas,
     code_snippets, work_journals, and user_facts."""
     raw_q = str(query or "").strip().lower()
@@ -1166,7 +1166,7 @@ def _score_text(haystack_lower, raw_q, keywords, default_recent_score=0):
 def search_all_knowledge(
     query,
     limit=10,
-    db_path=memory.DB_PATH,
+    db_path=None,
     excalidraw_path=None,
     notes_dirs=None,
     notion_token=None,
@@ -1270,7 +1270,7 @@ def _rank_hits(results, skip_excalidraw_page_id=None):
 
 def build_knowledge_context(
     user_message="",
-    db_path=memory.DB_PATH,
+    db_path=None,
     excalidraw_path=None,
     notes_dirs=None,
     notion_token=None,

@@ -193,7 +193,7 @@ class ProactiveLoop:
     the suggestion on a queue.Queue that its poll timer drains on the GUI
     thread, rather than a cross-thread Qt signal."""
 
-    def __init__(self, session_provider, on_suggestion=None, db_path=memory.DB_PATH,
+    def __init__(self, session_provider, on_suggestion=None, db_path=None,
                  idle_provider=None):
         self._session_provider = session_provider
         self._on_suggestion = on_suggestion

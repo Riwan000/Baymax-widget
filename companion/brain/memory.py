@@ -13,14 +13,22 @@ DB_PATH = DATA_DIR / "developer_profile.db"
 TELEMETRY_RETENTION_DAYS = 30
 
 
-def get_connection(db_path=DB_PATH):
+def get_connection(db_path=None):
+    """Opens db_path, or the live DB_PATH when none is given.
+
+    Every function here takes db_path=None and lets it resolve in this one
+    place, at call time. They used to default to db_path=DB_PATH, which Python
+    evaluates once at import: tests that monkeypatched DB_PATH were silently
+    ignored and wrote fake fatigue scores into the developer's real profile."""
+    if db_path is None:
+        db_path = DB_PATH
     db_path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(db_path))
     conn.row_factory = sqlite3.Row
     return conn
 
 
-def init_db(db_path=DB_PATH):
+def init_db(db_path=None):
     """Creates the tables if they do not already exist."""
     conn = get_connection(db_path)
     cur = conn.cursor()
@@ -330,7 +338,7 @@ def init_db(db_path=DB_PATH):
     conn.close()
 
 
-def record_dna_item(category, name, detected_from="scan", confidence=1.0, db_path=DB_PATH):
+def record_dna_item(category, name, detected_from="scan", confidence=1.0, db_path=None):
     """Upserts a language, framework, or tool into the developer profile."""
     conn = get_connection(db_path)
     cur = conn.cursor()
@@ -345,7 +353,7 @@ def record_dna_item(category, name, detected_from="scan", confidence=1.0, db_pat
     conn.close()
 
 
-def get_dev_dna_profile(db_path=DB_PATH):
+def get_dev_dna_profile(db_path=None):
     """Returns a dictionary categorizing all discovered developer traits."""
     conn = get_connection(db_path)
     cur = conn.cursor()
@@ -363,7 +371,7 @@ def get_dev_dna_profile(db_path=DB_PATH):
     return profile
 
 
-def log_sleep_wake(date_str, wake_time=None, sleep_time=None, duration_hours=None, db_path=DB_PATH):
+def log_sleep_wake(date_str, wake_time=None, sleep_time=None, duration_hours=None, db_path=None):
     """Records daily wake/sleep cycle timestamps."""
     conn = get_connection(db_path)
     cur = conn.cursor()
@@ -379,7 +387,7 @@ def log_sleep_wake(date_str, wake_time=None, sleep_time=None, duration_hours=Non
     conn.close()
 
 
-def get_latest_sleep(db_path=DB_PATH):
+def get_latest_sleep(db_path=None):
     """Fetches the most recent circadian sleep entry."""
     conn = get_connection(db_path)
     cur = conn.cursor()
@@ -396,7 +404,7 @@ def get_latest_sleep(db_path=DB_PATH):
     return None
 
 
-def log_health_vitals(focus_mins=0, fatigue_score=None, water_logged=0, breaks_count=0, db_path=DB_PATH):
+def log_health_vitals(focus_mins=0, fatigue_score=None, water_logged=0, breaks_count=0, db_path=None):
     """Logs health vitals check-in."""
     conn = get_connection(db_path)
     cur = conn.cursor()
@@ -408,7 +416,7 @@ def log_health_vitals(focus_mins=0, fatigue_score=None, water_logged=0, breaks_c
     conn.close()
 
 
-def save_prompt_turn(prompt_text, refined_from_id=None, accepted_diff=None, quality_tag="standard", db_path=DB_PATH):
+def save_prompt_turn(prompt_text, refined_from_id=None, accepted_diff=None, quality_tag="standard", db_path=None):
     """Saves a prompt turn to the prompt vault for few-shot learning / LoRA dataset."""
     conn = get_connection(db_path)
     cur = conn.cursor()
@@ -422,7 +430,7 @@ def save_prompt_turn(prompt_text, refined_from_id=None, accepted_diff=None, qual
     return row_id
 
 
-def set_profile_value(key, value, db_path=DB_PATH):
+def set_profile_value(key, value, db_path=None):
     """Upserts a single key-value fact into user_profile."""
     conn = get_connection(db_path)
     cur = conn.cursor()
@@ -437,7 +445,7 @@ def set_profile_value(key, value, db_path=DB_PATH):
     conn.close()
 
 
-def get_profile_value(key, default=None, db_path=DB_PATH):
+def get_profile_value(key, default=None, db_path=None):
     """Retrieves a single profile value by key."""
     conn = get_connection(db_path)
     cur = conn.cursor()
@@ -447,7 +455,7 @@ def get_profile_value(key, default=None, db_path=DB_PATH):
     return row["value"] if row else default
 
 
-def get_full_profile(db_path=DB_PATH):
+def get_full_profile(db_path=None):
     """Retrieves the full dictionary of user_profile facts."""
     conn = get_connection(db_path)
     cur = conn.cursor()
@@ -457,7 +465,7 @@ def get_full_profile(db_path=DB_PATH):
     return {row["key"]: row["value"] for row in rows}
 
 
-def add_user_fact(category, fact, source="scan", confidence=1.0, db_path=DB_PATH):
+def add_user_fact(category, fact, source="scan", confidence=1.0, db_path=None):
     """Upserts a natural language learned fact about the user."""
     conn = get_connection(db_path)
     cur = conn.cursor()
@@ -471,7 +479,7 @@ def add_user_fact(category, fact, source="scan", confidence=1.0, db_path=DB_PATH
     conn.close()
 
 
-def get_user_facts(category=None, db_path=DB_PATH):
+def get_user_facts(category=None, db_path=None):
     """Retrieves list of all learned facts about the user."""
     conn = get_connection(db_path)
     cur = conn.cursor()
@@ -484,7 +492,7 @@ def get_user_facts(category=None, db_path=DB_PATH):
     return [{"id": row["id"], "category": row["category"], "fact": row["fact"], "source": row["source"]} for row in rows]
 
 
-def delete_user_fact(fact_id, db_path=DB_PATH):
+def delete_user_fact(fact_id, db_path=None):
     """Deletes a learned fact by id. Returns True if a row was removed."""
     conn = get_connection(db_path)
     cur = conn.cursor()
@@ -537,7 +545,7 @@ def add_todo(
     urgency=3,
     effort=3,
     blocker="",
-    db_path=DB_PATH,
+    db_path=None,
 ):
     """Adds an open todo item and returns its new id."""
     init_db(db_path)
@@ -573,7 +581,7 @@ def add_todo(
     return new_id
 
 
-def set_todo_priority(todo_id, impact=None, alignment=None, urgency=None, effort=None, blocker=None, db_path=DB_PATH):
+def set_todo_priority(todo_id, impact=None, alignment=None, urgency=None, effort=None, blocker=None, db_path=None):
     """Updates priority scoring fields on a single todo item. Returns True if updated."""
     init_db(db_path)
     updates = []
@@ -602,7 +610,7 @@ def set_todo_priority(todo_id, impact=None, alignment=None, urgency=None, effort
     return changed
 
 
-def get_todos(status="open", date_str=None, db_path=DB_PATH):
+def get_todos(status="open", date_str=None, db_path=None):
     """Returns todo items, newest must-win first then oldest first.
 
     date_str=None returns every item of that status (all days); passing a date
@@ -624,7 +632,7 @@ def get_todos(status="open", date_str=None, db_path=DB_PATH):
     return rows
 
 
-def complete_todo(todo_id, db_path=DB_PATH):
+def complete_todo(todo_id, db_path=None):
     """Marks an item done. Recurring items spawn a fresh open copy for their next
     occurrence instead of staying done, so a daily chore never has to be re-typed."""
     init_db(db_path)
@@ -651,7 +659,7 @@ def complete_todo(todo_id, db_path=DB_PATH):
     return True
 
 
-def drop_todo(todo_id, db_path=DB_PATH):
+def drop_todo(todo_id, db_path=None):
     """Marks an item dropped. Returns True if a row was updated."""
     init_db(db_path)
     conn = get_connection(db_path)
@@ -666,7 +674,7 @@ def drop_todo(todo_id, db_path=DB_PATH):
     return changed
 
 
-def set_must_win(todo_id, db_path=DB_PATH):
+def set_must_win(todo_id, db_path=None):
     """Stars one item as the day's must-win, clearing any previous star so there
     is never more than one. Passing a falsy id just clears the current star."""
     init_db(db_path)
@@ -698,7 +706,7 @@ def _next_occurrence(now, recurrence):
     return step.strftime("%Y-%m-%d")
 
 
-def carry_over_open_items(today=None, db_path=DB_PATH):
+def carry_over_open_items(today=None, db_path=None):
     """Rolls every still-open item from an earlier day onto today, bumping its
     carry_count so the UI can show how many times it has been put off.
 
@@ -725,7 +733,7 @@ def carry_over_open_items(today=None, db_path=DB_PATH):
     return len(rows)
 
 
-def todos_for_project(project, db_path=DB_PATH):
+def todos_for_project(project, db_path=None):
     """Open todos whose project matches, for the session-link feature. Case is
     ignored because session project names and typed names rarely agree exactly."""
     init_db(db_path)
@@ -742,7 +750,7 @@ def todos_for_project(project, db_path=DB_PATH):
     return rows
 
 
-def todo_day_summary(date_str=None, db_path=DB_PATH):
+def todo_day_summary(date_str=None, db_path=None):
     """Counts for the end-of-day recap: finished today, still open, carried."""
     init_db(db_path)
     if not date_str:
@@ -768,7 +776,7 @@ def todo_day_summary(date_str=None, db_path=DB_PATH):
     return {"done_today": done_today, "open_today": open_today, "carried": carried}
 
 
-def get_sleep_history(days=14, db_path=DB_PATH):
+def get_sleep_history(days=14, db_path=None):
     """Returns the most recent sleep entries, oldest first (for charting)."""
     conn = get_connection(db_path)
     cur = conn.cursor()
@@ -789,7 +797,7 @@ def get_sleep_history(days=14, db_path=DB_PATH):
     ]
 
 
-def get_fatigue_history(limit=20, db_path=DB_PATH):
+def get_fatigue_history(limit=20, db_path=None):
     """Returns recent self-reported fatigue scores, oldest first."""
     conn = get_connection(db_path)
     cur = conn.cursor()
@@ -802,7 +810,7 @@ def get_fatigue_history(limit=20, db_path=DB_PATH):
     return [{"timestamp": row["timestamp"], "score": row["fatigue_score"]} for row in reversed(rows)]
 
 
-def save_work_journal(notes: str, title: str = "", duration_minutes: int = 45, db_path=DB_PATH) -> int:
+def save_work_journal(notes: str, title: str = "", duration_minutes: int = 45, db_path=None) -> int:
     """Saves a post-sprint reflection journal entry."""
     conn = get_connection(db_path)
     cur = conn.cursor()
@@ -816,7 +824,7 @@ def save_work_journal(notes: str, title: str = "", duration_minutes: int = 45, d
     return journal_id
 
 
-def get_work_journals(limit: int = 50, db_path=DB_PATH) -> list:
+def get_work_journals(limit: int = 50, db_path=None) -> list:
     """Returns past sprint journal entries, most recent first."""
     conn = get_connection(db_path)
     cur = conn.cursor()
@@ -835,7 +843,7 @@ def save_architecture_idea(
     implementation_plan: str = "",
     source_file: str = "",
     status: str = "idea",
-    db_path=DB_PATH,
+    db_path=None,
 ) -> int:
     """Saves or updates an architectural concept with an actionable implementation plan."""
     init_db(db_path)
@@ -854,7 +862,7 @@ def save_architecture_idea(
     return idea_id
 
 
-def get_architecture_ideas(status: str = None, db_path=DB_PATH) -> list:
+def get_architecture_ideas(status: str = None, db_path=None) -> list:
     """Returns architecture ideas, optionally filtered by status ('idea', 'in_progress', 'implemented')."""
     init_db(db_path)
     conn = get_connection(db_path)
@@ -873,7 +881,7 @@ def get_architecture_ideas(status: str = None, db_path=DB_PATH) -> list:
     return [dict(r) for r in rows]
 
 
-def update_architecture_idea_status(idea_id: int, status: str, db_path=DB_PATH) -> bool:
+def update_architecture_idea_status(idea_id: int, status: str, db_path=None) -> bool:
     """Updates the lifecycle status of an architecture idea."""
     init_db(db_path)
     conn = get_connection(db_path)
@@ -888,7 +896,7 @@ def update_architecture_idea_status(idea_id: int, status: str, db_path=DB_PATH) 
     return updated
 
 
-def delete_architecture_idea(idea_id: int, db_path=DB_PATH) -> bool:
+def delete_architecture_idea(idea_id: int, db_path=None) -> bool:
     """Deletes an architecture idea by id."""
     init_db(db_path)
     conn = get_connection(db_path)
@@ -906,7 +914,7 @@ def save_code_snippet(
     code: str,
     explanation: str = "",
     tags: str = "",
-    db_path=DB_PATH,
+    db_path=None,
 ) -> int:
     """Saves a developer code snippet with notes and tags."""
     init_db(db_path)
@@ -925,7 +933,7 @@ def save_code_snippet(
     return snippet_id
 
 
-def get_code_snippets(tag: str = None, db_path=DB_PATH) -> list:
+def get_code_snippets(tag: str = None, db_path=None) -> list:
     """Returns saved code snippets, most recent first."""
     init_db(db_path)
     conn = get_connection(db_path)
@@ -944,7 +952,7 @@ def get_code_snippets(tag: str = None, db_path=DB_PATH) -> list:
     return [dict(r) for r in rows]
 
 
-def delete_code_snippet(snippet_id: int, db_path=DB_PATH) -> bool:
+def delete_code_snippet(snippet_id: int, db_path=None) -> bool:
     """Deletes a code snippet by id."""
     init_db(db_path)
     conn = get_connection(db_path)
@@ -956,7 +964,7 @@ def delete_code_snippet(snippet_id: int, db_path=DB_PATH) -> bool:
     return removed
 
 
-def save_developer_note(title, content, tags="", source="rafiq", db_path=DB_PATH):
+def save_developer_note(title, content, tags="", source="rafiq", db_path=None):
     """Persists a study or coding note in developer_profile.db so Rafiq can retrieve it when clearing doubts."""
     init_db(db_path)
     conn = get_connection(db_path)
@@ -974,7 +982,7 @@ def save_developer_note(title, content, tags="", source="rafiq", db_path=DB_PATH
     return note_id
 
 
-def get_developer_notes(tag=None, limit=100, db_path=DB_PATH):
+def get_developer_notes(tag=None, limit=100, db_path=None):
     """Returns saved developer notes ordered most recent first."""
     init_db(db_path)
     conn = get_connection(db_path)
@@ -994,7 +1002,7 @@ def get_developer_notes(tag=None, limit=100, db_path=DB_PATH):
     return [dict(r) for r in rows]
 
 
-def delete_developer_note(note_id, db_path=DB_PATH):
+def delete_developer_note(note_id, db_path=None):
     """Deletes a developer note by id."""
     init_db(db_path)
     conn = get_connection(db_path)
@@ -1017,7 +1025,7 @@ def record_electricity_delta(
     current_wall_watts,
     samples_delta=1,
     seed_if_new=None,
-    db_path=DB_PATH,
+    db_path=None,
 ):
     """Integrates a time-slice of measured electricity usage (Wh) into today's SQLite ledger.
 
@@ -1108,7 +1116,7 @@ def record_electricity_delta(
     conn.close()
 
 
-def get_electricity_ledger_summary(rate_inr=8.0, rate_usd=0.15, days=30, db_path=DB_PATH):
+def get_electricity_ledger_summary(rate_inr=8.0, rate_usd=0.15, days=30, db_path=None):
     """Returns true integrated Wh/kWh, average watts, peak watts, and cost for Today & Last 30 Days."""
     prune_old_telemetry_logs(retention_days=days, db_path=db_path)
     conn = get_connection(db_path)
@@ -1191,7 +1199,7 @@ def get_electricity_ledger_summary(rate_inr=8.0, rate_usd=0.15, days=30, db_path
 def prune_old_telemetry_logs(
     retention_days=TELEMETRY_RETENTION_DAYS,
     now=None,
-    db_path=DB_PATH,
+    db_path=None,
 ):
     """Deletes Wi-Fi speed, electricity ledger, and system telemetry logs older than `retention_days` (default 30 days)."""
     init_db(db_path)
@@ -1224,7 +1232,7 @@ def record_telemetry_snapshot(
     timestamp=None,
     prune=True,
     retention_days=TELEMETRY_RETENTION_DAYS,
-    db_path=DB_PATH,
+    db_path=None,
 ):
     """Logs a unified periodic snapshot of Wi-Fi, Electricity, Battery, CPU, RAM, GPUs & Disk into SQLite."""
     if not snapshot or not isinstance(snapshot, dict):
@@ -1316,7 +1324,7 @@ def record_wifi_speed_log(
     timestamp=None,
     prune=True,
     retention_days=TELEMETRY_RETENTION_DAYS,
-    db_path=DB_PATH,
+    db_path=None,
 ):
     """Records a completed Wi-Fi speed test (download/upload/latency/link) into `wifi_speed_logs` and prunes >30d rows."""
     if not wifi_result or not wifi_result.get("connected"):
@@ -1374,7 +1382,7 @@ def get_telemetry_logs(
     limit=60,
     speed_limit=25,
     retention_days=TELEMETRY_RETENTION_DAYS,
-    db_path=DB_PATH,
+    db_path=None,
 ):
     """Prunes >30-day rows and returns recent telemetry logs, Wi-Fi speed test logs, daily electricity ledger, and 30d stats."""
     prune_old_telemetry_logs(retention_days=retention_days, db_path=db_path)
@@ -1476,7 +1484,7 @@ def upsert_pos_project(
     repo_path="",
     parked_until="",
     park_reason="",
-    db_path=DB_PATH,
+    db_path=None,
 ):
     """Inserts or updates a Personal OS project record keyed by slug."""
     init_db(db_path)
@@ -1518,7 +1526,7 @@ def upsert_pos_project(
     return row
 
 
-def get_pos_project(slug, db_path=DB_PATH):
+def get_pos_project(slug, db_path=None):
     """Returns a single project dict by slug, or None."""
     init_db(db_path)
     conn = get_connection(db_path)
@@ -1529,7 +1537,7 @@ def get_pos_project(slug, db_path=DB_PATH):
     return dict(row) if row else None
 
 
-def list_pos_projects(state=None, db_path=DB_PATH):
+def list_pos_projects(state=None, db_path=None):
     """Lists Personal OS projects, optionally filtered by firewall state."""
     init_db(db_path)
     conn = get_connection(db_path)
@@ -1546,7 +1554,7 @@ def list_pos_projects(state=None, db_path=DB_PATH):
     return rows
 
 
-def update_pos_project_state(slug, state, parked_until="", park_reason="", db_path=DB_PATH):
+def update_pos_project_state(slug, state, parked_until="", park_reason="", db_path=None):
     """Updates a project's firewall state and parking metadata. Returns updated row or None."""
     init_db(db_path)
     conn = get_connection(db_path)
@@ -1575,7 +1583,7 @@ def add_pos_idea(
     status="inbox",
     parked_until="",
     park_reason="",
-    db_path=DB_PATH,
+    db_path=None,
 ):
     """Captures a new uncommitted idea into the admission inbox."""
     init_db(db_path)
@@ -1604,7 +1612,7 @@ def add_pos_idea(
     return row
 
 
-def list_pos_ideas(status=None, db_path=DB_PATH):
+def list_pos_ideas(status=None, db_path=None):
     """Lists ideas, optionally filtered by status ('inbox' | 'promoted' | 'deferred' | 'dropped')."""
     init_db(db_path)
     conn = get_connection(db_path)
@@ -1621,7 +1629,7 @@ def list_pos_ideas(status=None, db_path=DB_PATH):
     return rows
 
 
-def update_pos_idea(idea_id, status, parked_until="", park_reason="", db_path=DB_PATH):
+def update_pos_idea(idea_id, status, parked_until="", park_reason="", db_path=None):
     """Reviews/updates an idea's admission status and optional parking date."""
     init_db(db_path)
     conn = get_connection(db_path)
@@ -1651,7 +1659,7 @@ def add_pos_snapshot(
     next_action="",
     relevant_files="",
     resume_cost="low",
-    db_path=DB_PATH,
+    db_path=None,
 ):
     """Saves a resumable context snapshot / handoff for a project."""
     init_db(db_path)
@@ -1681,7 +1689,7 @@ def add_pos_snapshot(
     return row
 
 
-def get_latest_pos_snapshot(project_slug, db_path=DB_PATH):
+def get_latest_pos_snapshot(project_slug, db_path=None):
     """Returns the most recent context snapshot for a project, or None."""
     init_db(db_path)
     conn = get_connection(db_path)
@@ -1703,7 +1711,7 @@ def add_pos_output(
     outcome="",
     impact="",
     session_id=None,
-    db_path=DB_PATH,
+    db_path=None,
 ):
     """Logs a four-level Output Engine entry (Activity -> Output -> Outcome -> Impact)."""
     init_db(db_path)
@@ -1723,7 +1731,7 @@ def add_pos_output(
     return row
 
 
-def list_pos_outputs(project_slug=None, limit=50, db_path=DB_PATH):
+def list_pos_outputs(project_slug=None, limit=50, db_path=None):
     """Lists recent Output Engine entries, newest first."""
     init_db(db_path)
     conn = get_connection(db_path)
@@ -1740,7 +1748,7 @@ def list_pos_outputs(project_slug=None, limit=50, db_path=DB_PATH):
     return rows
 
 
-def add_pos_review(week_start, summary_md="", decisions_md="", db_path=DB_PATH):
+def add_pos_review(week_start, summary_md="", decisions_md="", db_path=None):
     """Saves a weekly Sunday review record."""
     init_db(db_path)
     conn = get_connection(db_path)
@@ -1758,7 +1766,7 @@ def add_pos_review(week_start, summary_md="", decisions_md="", db_path=DB_PATH):
     return row
 
 
-def list_pos_reviews(limit=12, db_path=DB_PATH):
+def list_pos_reviews(limit=12, db_path=None):
     """Lists saved weekly Sunday reviews, newest first."""
     init_db(db_path)
     conn = get_connection(db_path)
