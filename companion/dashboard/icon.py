@@ -1,8 +1,8 @@
 """Rafiq app icon and Windows Taskbar identity / shortcut manager.
 
-The icon is the avatar itself: ui.avatar_portrait replays AvatarWindow's own
-drawing into an offscreen pixmap, so the taskbar shows the same character the
-widget walks along it. It used to be a separate hand-drawn head (malachite ring
+The icon is the avatar itself: ui.avatar_portrait supplies the head rendered from
+the same 3D model as the widget's frames, so the taskbar shows the same character
+the widget walks along it. It used to be a separate hand-drawn head (malachite ring
 round a white face with two black eyes), which stopped matching the avatar the
 moment the avatar was redesigned into its current rounded-box form.
 
@@ -103,6 +103,16 @@ def _ico_needs_rebuild(path: Path) -> bool:
         return True
 
 
+def _head_art_is_newer(path):
+    """True when the head artwork changed after the .ico was built from it."""
+    from ui.avatar_portrait import HEAD_ART_PATH
+
+    try:
+        return HEAD_ART_PATH.stat().st_mtime > path.stat().st_mtime
+    except OSError:
+        return False
+
+
 def ensure_head_face(force: bool = False) -> Path:
     """Writes the head-only PNG that Mission Control's header inlines.
 
@@ -130,8 +140,8 @@ def ensure_head_face(force: bool = False) -> Path:
 
 
 def ensure_icon(force: bool = False) -> Path:
-    """Writes a multi-resolution (16..256) rafiq.ico if missing or single-size."""
-    if not force and not _ico_needs_rebuild(ICON_PATH):
+    """Writes a multi-resolution (16..256) rafiq.ico if missing, malformed or outdated."""
+    if not force and not _ico_needs_rebuild(ICON_PATH) and not _head_art_is_newer(ICON_PATH):
         ensure_head_face()
         return ICON_PATH
 

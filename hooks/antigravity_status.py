@@ -595,6 +595,10 @@ def load_or_create(session_id, cwd, now, shell_pid, tool="antigravity"):
 
 
 def spawn_widget():
+    # See widget_status.spawn_widget: a throwaway HOME defeats the app's
+    # single-instance lock, so test runs opt out of launching it.
+    if os.environ.get("WIDGET_NO_SPAWN"):
+        return
     try:
         if not WIDGET_PYTHONW.exists() or not WIDGET_APP.exists():
             return

@@ -12,13 +12,13 @@ A lightweight, always-on-top desktop widget and roaming taskbar companion (**Raf
 
 - **Live Multi-Tool Tracking**: Monitor active sessions across **Claude Code**, **Google Antigravity**, and **OpenCode** side-by-side with official source logos, elapsed turn time, and real-time status (*running*, *thinking*, *editing*, *idle*, *done*, or *waiting for permission*). See [OpenCode sessions](#opencode-sessions) for why OpenCode is read from its own database instead of a hook.
 - **Tool Personality Tags**: Dynamic verbs and icons reflect what each session is actively doing (`✏️ Editing`, `⚡ Running`, `📖 Reading`, `🔍 Searching`, `🧠 Thinking`, `💤 Idle`, `✅ Done`).
-- **Rafiq Desktop Companion**: An animated companion roaming your taskbar - a malachite-green bot with a dark glass screen for a face and acid-lime eyes:
-  - **Normal / Waddling Mode**: Big rounded head with a dark glass screen, acid-lime eyes, ear pods and stubby legs. Waddles with a slow bounce and a slight head lag; a scan beam sweeps across the body while tools run.
-  - **Working Mode**: Sweeping vertical emerald and white code scan beam while AI tools are running.
-  - **Alert Mode**: The same bot suits up in malachite armour - cased limbs and crown coil bundle, a neon-rimmed dark screen, a green chest lamp behind smoked glass, and the same acid-lime eyes - then flies and hovers along the taskbar (no walking or jumping).
-  - **Recharge Station**: Returns to his charging bay box and deflates to sleep with animated power level bars and floating `z`s when all sessions are idle. Inflates out upon new prompts.
+- **Rafiq Desktop Companion**: A 3D companion roaming your taskbar - a malachite-green robot with an old-TV face: curved glass, scanlines and eyes made of chunky acid-lime pixels. He is pre-rendered in Blender and played back as frames (`ui/avatar_sprites.py`, `ui/assets/rafiq_sprites.zip`), so 3D costs the widget no more than drawing a picture. If that file is missing or damaged, the original hand-drawn 2D Rafiq takes over:
+  - **Walking Mode**: Strolls along the taskbar while sessions are open but nothing is running, turning to face you before he changes direction.
+  - **Working Mode**: While AI tools are running he types in mid-air facing you for 8 seconds, glancing left and right, then strolls along the taskbar for 12, and repeats.
+  - **Alert Mode**: When a session needs approval he suits up: maroon armour plates fly in and snap on from boots to helmet, a rainbow light starts around his screen, and his jets lift him off. He waves with `! !` on his face, flies along the taskbar, and repeats. Once you answer, the armour comes off the same way.
+  - **Recharge Station**: Returns to his charging pod when all sessions are idle, sits down and naps plugged in at the ear, with charge bars filling and pixel `Z`s floating out. Climbs out and waves when a new prompt starts.
   - **Clean Matte Speech Bubble**: Deep spruce `#061a14` card with malachite border and downward pointer, showing active task icons and rotating multi-task preview.
-  - **Matching Taskbar Icon**: The app icon is that same companion's head, not a lookalike — `ui/avatar_portrait.py` replays the avatar's own draw code into an offscreen pixmap and masks it to the head, so `companion/data/rafiq.ico` is regenerated from the real artwork on next launch and can never drift out of sync with him. The head alone is what survives a 16px taskbar button; the legs and body would be a few grey pixels beneath it. The same head appears in both headers: beside "AI Sessions" in the widget, and as an inlined PNG (`companion/data/rafiq-head.png`, rewritten whenever the `.ico` changes) in Mission Control's page header, which used to draw its own CSS circle-and-dots Rafiq — a second drawing that drifted the same way the old icon did.
+  - **Matching Taskbar Icon**: The app icon is that same companion's head, not a lookalike — `ui/assets/rafiq_head.png` is rendered from the same 3D model as his frames, with slightly larger eyes so they stay two eyes at 16px, and `companion/data/rafiq.ico` is rebuilt from it on the next launch whenever it changes. Without that file, `ui/avatar_portrait.py` falls back to drawing the 2D head. The head alone is what survives a 16px taskbar button; the legs and body would be a few grey pixels beneath it. The same head appears in both headers: beside "AI Sessions" in the widget, and as an inlined PNG (`companion/data/rafiq-head.png`, rewritten whenever the `.ico` changes) in Mission Control's page header, which used to draw its own CSS circle-and-dots Rafiq — a second drawing that drifted the same way the old icon did.
 - **1-Click Permission Popup**: When any session needs approval (e.g. `git push`, bash commands, gated tools), click Rafiq to open an interactive floating card directly on your desktop:
   - View the whole request, line breaks included; a long one scrolls.
   - Click **Allow**, **Deny**, or **Always** without having to find or switch to your terminal. Allow and Always work once [you have seen the whole request](#you-can-only-approve-what-you-were-shown).
@@ -155,6 +155,7 @@ You can also configure any option via environment variables (which take preceden
 | `NOTION_API_KEY` / `NOTION_TOKEN` | Notion integration secret for searching Notion pages | `config.json` (`notion_token`) |
 | `RAFIQ_DASHBOARD_PORT` | Loopback port for Mission Control | `8642` |
 | `WIDGET_PERMISSION_WAIT_SECONDS` | How long Claude Code's `PermissionRequest` hook waits for a remote answer (`0` disables, capped at `110`) | `20` |
+| `WIDGET_NO_SPAWN` | Any non-empty value stops the hooks from launching the widget. Set it when running a hook by hand against a temporary home folder, where the single-instance lock can't see the real widget | unset |
 
 ---
 
@@ -458,7 +459,8 @@ Rafiq-widget/
   requirements-dev.txt      # ...plus pytest
   ui/
     avatar_window.py        # Rafiq desktop companion roaming the taskbar
-    avatar_portrait.py      # Renders avatar_window's own art offscreen for the app icon
+    avatar_sprites.py       # Plays the pre-rendered 3D Rafiq (assets/rafiq_sprites.zip)
+    avatar_portrait.py      # The 3D head for the app icon and headers (2D fallback)
     permission_popup.py     # 1-Click floating permission approval dialog
     permission_relay.py     # Runs approvals off the GUI thread
     main_window.py          # Frameless sessions list window

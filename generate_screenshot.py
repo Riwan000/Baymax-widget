@@ -19,6 +19,14 @@ from ui.permission_popup import PermissionPopup
 from ui.avatar_window import AvatarWindow
 
 
+def _pose(avatar, ticks):
+    """Plays the 3D clips forward to a livelier frame than the first one."""
+    if avatar._sprites is not None:
+        avatar._director.ensure_started(avatar._state, avatar._transition_prog)
+        for _ in range(ticks):
+            avatar._director.advance(avatar._state, 1, avatar._transition_prog)
+
+
 def generate():
     app = QApplication.instance() or QApplication(sys.argv)
 
@@ -110,7 +118,7 @@ def generate():
 
     # 2. Permission Popup (Top Right)
     pop = PermissionPopup([sessions[0]])
-    pop.setFixedWidth(340)
+    pop.setFixedWidth(max(340, pop.minimumSizeHint().width()))
     pop.adjustSize()
     pop_pix = QPixmap(pop.size())
     pop_pix.fill(Qt.transparent)
@@ -121,6 +129,7 @@ def generate():
     av_mech._state = "permission"
     av_mech._frame = 10
     av_mech.set_bubble_visible(False)
+    _pose(av_mech, 24)
     mech_pix = QPixmap(av_mech.size())
     mech_pix.fill(Qt.transparent)
     av_mech.render(mech_pix)
@@ -132,6 +141,7 @@ def generate():
     av_work._current_task_icon = "⚡"
     av_work._current_task_text = "widget [Antigravity]"
     av_work._current_task_sub = "Updating README.md"
+    _pose(av_work, 20)
     work_pix = QPixmap(av_work.size())
     work_pix.fill(Qt.transparent)
     av_work.render(work_pix)
@@ -143,12 +153,13 @@ def generate():
     av_box._current_task_icon = "💤"
     av_box._current_task_text = "Recharge Station"
     av_box._current_task_sub = "Sleeping & charging"
+    _pose(av_box, 5)
     box_pix = QPixmap(av_box.size())
     box_pix.fill(Qt.transparent)
     av_box.render(box_pix)
 
     # Canvas setup
-    CANVAS_W = 920
+    CANVAS_W = max(920, 560 + pop.width() + 20)
     CANVAS_H = 590
 
     img = QImage(CANVAS_W, CANVAS_H, QImage.Format_ARGB32)
@@ -192,7 +203,7 @@ def generate():
     painter.drawText(
         QRectF(pop_x - 30, mech_y + av_mech.height() - 4, pop.width() + 60, 22),
         Qt.AlignCenter,
-        "Alert Mode: Superhero Mech Suit & 1-Click Popup",
+        "Alert Mode: Maroon Armour & 1-Click Popup",
     )
 
     # Bottom mascots
@@ -207,7 +218,7 @@ def generate():
     painter.drawText(
         QRectF(work_x - 20, work_y + av_work.height() + 2, av_work.width() + 40, 20),
         Qt.AlignCenter,
-        "Working & Waddling Mode",
+        "Working Mode",
     )
 
     box_x = 300

@@ -1,6 +1,12 @@
 """Always-on-top desktop avatar companion (Rafiq) roaming along the taskbar.
 
-Draws the procedural Rafiq companion: a malachite-green screen-faced bot.
+Shows the pre-rendered 3D Rafiq (ui/avatar_sprites.py): walking, typing while
+tools run, sleeping in his dock, and suiting up in maroon jet armour when a
+session needs approval. Everything below that draws a robot by hand is the 2D
+version, which takes over if the sprite pack is missing or damaged and is still
+the source of the app icon (ui/avatar_portrait.py).
+
+The 2D Rafiq: a malachite-green screen-faced bot.
 - Normal mode: big rounded head with a dark glass screen and acid-lime eyes,
   small body and stubby legs, slow waddle along the taskbar. (The drawing
   method is still called _draw_white_inflatable_rafiq for historical reasons -
@@ -15,6 +21,7 @@ Draws the procedural Rafiq companion: a malachite-green screen-faced bot.
 - Clicking Rafiq toggles the full multi-task session window directly above his head.
 """
 
+import logging
 import math
 from colorsys import hsv_to_rgb
 from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, Qt, QTimer, Signal
@@ -30,12 +37,18 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import QApplication, QWidget
 
+from ui.avatar_sprites import PACK_ERRORS, SpriteDirector, load_pack
+
+logger = logging.getLogger(__name__)
+
 # Animation & physics constants
 # A hue rotation speed rather than a fixed offset: a constant offset would
 # look like five different rim colours frozen in place, while sweeping them
 # keeps the neon reading as one light source.
 RIM_SPIN = 0.0009
 
+SLEEP_INTERVAL_MS = 1000
+SPRITE_SLEEP_INTERVAL_MS = 200  # the 3D nap is a 5 fps clip; a paint costs well under 1 ms
 TICK_INTERVAL_MS = 33  # 30 FPS: halved composite load; sub-pixel snap made 60 FPS stutter anyway
 SLOW_WADDLE_SPEED = 0.7  # px/tick doubled to hold the same px/sec at the lower tick rate
 FLIGHT_SPEED = 1.1  # px/tick doubled for the 30 FPS tick
@@ -47,8 +60,20 @@ SCAN_CYCLE_SPEED = 0.033  # scaled with the tick rate to keep the scan period th
 # being a stack of pixel blocks (see _draw_white_inflatable_rafiq), so the
 # window - and with it _ground_y, which is derived from the height - had to
 # grow too or the bubble would overlap his head.
+#
+# The 3D Rafiq keeps the 2D size and window. He was tried at twice the size so
+# his face pixels and joints read, but he took up too much of the desktop.
+SPRITE_PACK = load_pack()
+BASE_SCALE = 2.4  # logical px per character unit in the 2D design
+BODY_SCALE = BASE_SCALE
 AVATAR_WINDOW_WIDTH = 190
 AVATAR_WINDOW_HEIGHT = 132
+if SPRITE_PACK is not None:
+    # Matched to his stride, so his boots don't skate along the taskbar.
+    SLOW_WADDLE_SPEED = RECHARGE_SPEED = 0.65
+GROUND_MARGIN = 8  # from the feet to the window's bottom edge
+SPRITE_BUBBLE_Y = 14  # just clear of his head when he stands
+SPRITE_BUBBLE_Y_FLYING = 4
 
 # Color cache: the paint path builds dozens of QColor objects every frame, and
 # QColor("literal") / QColor(r,g,b,a) re-parses and re-allocates on each call.
@@ -121,6 +146,11 @@ class AvatarWindow(QWidget):
         self._last_moved_y = None
         self._last_render_sig = None
 
+        self._sprites = SPRITE_PACK
+        self._director = None
+        if self._sprites is not None:
+            self._director = SpriteDirector({name: clip["count"] for name, clip in self._sprites.clips.items()})
+
         # Main animation & physics loop
         self._anim_timer = QTimer(self)
         self._anim_timer.timeout.connect(self._tick)
@@ -185,9 +215,12 @@ class AvatarWindow(QWidget):
             if self._anim_timer.isActive():
                 self._anim_timer.stop()
             return
-        if self._state == "in_box_sleeping" and self._transition_prog >= 1.0 and not self._is_dragging:
-            if not self._anim_timer.isActive() or self._anim_timer.interval() != 1000:
-                self._anim_timer.start(1000)
+        # The 3D nap advances one frame per tick, so it always needs its own rate.
+        settled = self._sprites is not None or (self._transition_prog >= 1.0 and not self._is_dragging)
+        if self._state == "in_box_sleeping" and settled:
+            interval = SLEEP_INTERVAL_MS if self._sprites is None else SPRITE_SLEEP_INTERVAL_MS
+            if not self._anim_timer.isActive() or self._anim_timer.interval() != interval:
+                self._anim_timer.start(interval)
         else:
             if not self._anim_timer.isActive() or self._anim_timer.interval() != TICK_INTERVAL_MS:
                 self._anim_timer.start(TICK_INTERVAL_MS)
@@ -290,11 +323,37 @@ class AvatarWindow(QWidget):
         elif self._sessions:
             self._rotate_ticker()
 
+    def _can_travel(self):
+        if self._sprites is None or self._state in ("deflating_in", "inflating_out"):
+            return True
+        return self._director.moving
+
+    def _dock_visible(self):
+        return self._state in ("in_box_sleeping", "deflating_in", "inflating_out") or (
+            self._state == "walking_to_box" and abs(self._screen_x - self._home_x) < 40
+        )
+
+    def _sprite_render_sig(self):
+        # Position is left out on purpose: moving the window does not change its
+        # pixels, so he repaints at the clips' 15 fps rather than on every step.
+        d = self._director
+        return (
+            self._state, d.clip, d.index, d.mirrored, round(d.scale, 3), d.suit,
+            self._bubble_visible, self._current_task_text, self._current_task_sub,
+            self._dock_visible(), round(d.seated, 3),
+        )
+
     def _tick(self):
         self._frame += 1
 
+        if self._sprites is not None and not self._paused:
+            held = self._is_dragging and self._state in ("waddling", "working", "walking_to_box")
+            self._director.advance("held" if held else self._state, self._dir, self._transition_prog)
+
         if not self._paused and not self._is_dragging:
-            if self._state == "permission":
+            if not self._can_travel():
+                pass  # turning, suiting up, waving or typing: he stands still for those
+            elif self._state == "permission":
                 # Smooth flight glide
                 self._screen_x += self._dir * FLIGHT_SPEED
                 if self._screen_x > self._max_x:
@@ -309,8 +368,10 @@ class AvatarWindow(QWidget):
                 elif self._screen_x < self._min_x:
                     self._dir = 1
             elif self._state == "working":
-                # Subtly scanning pacing
-                self._screen_x += self._dir * (SLOW_WADDLE_SPEED * 0.5)
+                # The 3D stroll needs full walking speed or his boots skate; the
+                # 2D one never stops, so it paces at half.
+                pace = 0.5 if self._sprites is None else 1.0
+                self._screen_x += self._dir * SLOW_WADDLE_SPEED * pace
                 if self._screen_x > self._max_x:
                     self._dir = -1
                 elif self._screen_x < self._min_x:
@@ -385,6 +446,8 @@ class AvatarWindow(QWidget):
             self._frame % 110 if self._state in ("in_box_sleeping", "inflating_out", "deflating_in") else 0,
             self._frame % 3 if self._state == "working" else 0,
         )
+        if self._sprites is not None:
+            render_sig = self._sprite_render_sig()
         if render_sig != self._last_render_sig:
             self._last_render_sig = render_sig
             self.update()
@@ -449,21 +512,31 @@ class AvatarWindow(QWidget):
 
         # Center Rafiq horizontally in window
         char_center_x = self.width() // 2
-        ground_line_y = self.height() - 8
-        scale = 2.4
+        ground_line_y = self.height() - GROUND_MARGIN
+        scale = BODY_SCALE
+        if self._sprites is not None:
+            self._director.ensure_started(self._state, self._transition_prog)
 
         # 1. Draw Clean Matte Speech Bubble (Directly above him, zero glow)
         if self._bubble_visible and self._current_task_text:
             self._draw_speech_bubble(painter, char_center_x, ground_line_y)
 
         # 2. Draw Recharge Box (Drawn when sleeping, deflating, or inflating)
-        if self._state in ("in_box_sleeping", "deflating_in", "inflating_out") or (
-            self._state == "walking_to_box" and abs(self._screen_x - self._home_x) < 40
-        ):
+        if self._sprites is not None and self._dock_visible():
+            self._draw_sprite_dock(painter, char_center_x, ground_line_y, scale)
+        elif self._dock_visible():
             self._draw_recharge_box(painter, char_center_x, ground_line_y, scale)
 
         # 3. Draw Rafiq (Normal Inflatable or Armored Mech Suit)
-        if self._state != "in_box_sleeping" or self._transition_prog < 1.0:
+        if self._sprites is not None:
+            if self._state != "in_box_sleeping":  # asleep, the dock draws him
+                painter.save()
+                painter.translate(char_center_x, ground_line_y)
+                painter.setOpacity(1.0 - self._director.seated)
+                self._draw_sprite_shadow(painter, scale)
+                self._draw_sprite(painter, scale)
+                painter.restore()
+        elif self._state != "in_box_sleeping" or self._transition_prog < 1.0:
             painter.save()
             painter.translate(char_center_x, ground_line_y)
             if self._dir == -1 and self._state != "in_box_sleeping":
@@ -478,12 +551,67 @@ class AvatarWindow(QWidget):
 
         painter.end()
 
+    # --- 3D RAFIQ (PRE-RENDERED FRAMES) ---
+    def _draw_sprite(self, p, scale):
+        """Current frame with his feet at the painter's origin."""
+        d = self._director
+        p.save()
+        p.scale(-d.scale if d.mirrored else d.scale, d.scale)
+        self._draw_frame(p, d.clip, d.index, scale)
+        p.restore()
+
+    def _draw_frame(self, p, clip, index, scale):
+        if self._sprites is None:
+            return
+        try:
+            pixmap = self._sprites.pixmap(clip, index, scale, self.devicePixelRatioF())
+        except PACK_ERRORS:
+            logger.exception("Reading a Rafiq sprite failed; switching to the 2D drawing")
+            self._sprites = None
+            self._sync_anim_timer()  # the 2D nap ticks slower
+            self.update()
+            return
+        p.setRenderHint(QPainter.SmoothPixmapTransform, True)
+        p.drawPixmap(self._sprites.offset(clip, scale), pixmap)
+
+    def _draw_sprite_dock(self, p, cx, ground_y, scale):
+        """The charging pod: empty, or with him napping in it, or fading between."""
+        d = self._director
+        p.save()
+        p.translate(cx, ground_y)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        p.setPen(Qt.NoPen)
+        for w, h, alpha in ((36.0, 3.6, 20), (31.0, 2.4, 38)):
+            p.setBrush(_c((2, 16, 11, alpha)))
+            p.drawEllipse(QRectF(-w / 2.0 * scale, (0.6 - h / 2.0) * scale, w * scale, h * scale))
+        if d.seated < 1.0:
+            self._draw_frame(p, "Dock", 0, scale)
+        if d.seated > 0.0:
+            p.setOpacity(d.seated)
+            self._draw_frame(p, "DockSleep", d.index if d.clip == "DockSleep" else 0, scale)
+        p.restore()
+
+    def _draw_sprite_shadow(self, p, scale):
+        p.save()
+        p.setRenderHint(QPainter.Antialiasing, True)
+        p.setOpacity(p.opacity() * (1.0 - 0.6 * self._director.airborne))
+        size = scale * self._director.scale * (1.0 - 0.25 * self._director.airborne)
+        p.scale(size, size)
+        self._draw_ground_shadow(p)
+        p.restore()
+
+    def _bubble_y(self):
+        if self._sprites is None:
+            return 6 if self._state == "permission" else 14
+        lift = self._director.headroom
+        return round(SPRITE_BUBBLE_Y + (SPRITE_BUBBLE_Y_FLYING - SPRITE_BUBBLE_Y) * lift)
+
     # --- SPEECH BUBBLE (CLEAN MATTE CARD, TRACKS HIM, ZERO GLOW) ---
     def _draw_speech_bubble(self, p, cx, ground_y):
         bubble_w = 176
         bubble_h = 28
         bubble_x = cx - (bubble_w // 2)
-        bubble_y = 6 if self._state == "permission" else 14
+        bubble_y = self._bubble_y()
 
         p.save()
         p.setRenderHint(QPainter.Antialiasing, True)
@@ -541,42 +669,126 @@ class AvatarWindow(QWidget):
 
         p.restore()
 
-    # --- RECHARGE STATION (MALACHITE, SPRUCE & WHITE) ---
+    # --- RECHARGE STATION (MALACHITE, SPRUCE & ROUNDED BAY) ---
     def _draw_recharge_box(self, p, cx, ground_y, s):
+        is_charging = self._state in ("in_box_sleeping", "deflating_in")
+        pulse = 0.5 + 0.5 * math.sin(self._frame * 0.054)
+
         p.save()
         p.translate(cx, ground_y)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        p.setPen(Qt.NoPen)
 
-        # Deep Spruce Frame
-        p.fillRect(QRectF(-10*s, -22*s, 20*s, 22*s), _c("#061a14"))
-        p.fillRect(QRectF(-8*s, -20*s, 16*s, 19*s), _c("#0a2e23"))
-        p.fillRect(QRectF(-10*s, -22*s, 20*s, 2*s), _c("#00a86b"))
-        p.fillRect(QRectF(-10*s, -22*s, 2*s, 22*s), _c("#00a86b"))
-        p.fillRect(QRectF(8*s, -22*s, 2*s, 22*s), _c("#00a86b"))
+        # Contact shadow beneath the dock
+        for w, h, alpha in ((34.0, 3.6, 20), (28.0, 2.4, 38)):
+            p.setBrush(_c((2, 16, 11, alpha)))
+            p.drawEllipse(QRectF((-w / 2.0) * s, (0.85 - h / 2.0) * s, w * s, h * s))
 
-        # Top indicator bar
-        is_charging = (self._state in ("in_box_sleeping", "deflating_in"))
-        p.fillRect(QRectF(-3*s, -21*s, 6*s, 1*s), _c("#ffffff" if is_charging else "#00a86b"))
+        # Outer rounded spruce shell (sized so the rounded-box Rafiq + ear pods fit snugly)
+        outer_rect = QRectF(-14.5 * s, -22.5 * s, 29.0 * s, 22.0 * s)
+        outer = QPainterPath()
+        outer.addRoundedRect(outer_rect, 4.0 * s, 4.0 * s)
+        shell_grad = QLinearGradient(QPointF(0.0, outer_rect.top()), QPointF(0.0, outer_rect.bottom()))
+        shell_grad.setColorAt(0.0, _c("#0e3d2f"))
+        shell_grad.setColorAt(0.45, _c("#072219"))
+        shell_grad.setColorAt(1.0, _c("#04140f"))
+        p.setBrush(QBrush(shell_grad))
+        p.setPen(QPen(_c("#00a86b"), 1.0 * s, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        p.drawPath(outer)
+        p.setPen(Qt.NoPen)
 
-        # Power Bars
-        p.fillRect(QRectF(-6*s, -18*s, 2*s, 2*s), _c("#ffffff" if is_charging else "#144636"))
-        p.fillRect(QRectF(-6*s, -15*s, 2*s, 2*s), _c("#ffffff" if (is_charging and (self._frame // 15) % 3 > 0) else "#144636"))
-        p.fillRect(QRectF(-6*s, -12*s, 2*s, 2*s), _c("#ffffff" if (is_charging and (self._frame // 15) % 3 > 1) else "#144636"))
+        # Subtle top edge highlight on the outer shell
+        hi_grad = QLinearGradient(QPointF(-10.0 * s, -21.8 * s), QPointF(10.0 * s, -21.8 * s))
+        hi_grad.setColorAt(0.0, _c((120, 235, 190, 0)))
+        hi_grad.setColorAt(0.35, _c((160, 250, 210, 95)))
+        hi_grad.setColorAt(0.65, _c((160, 250, 210, 45)))
+        hi_grad.setColorAt(1.0, _c((120, 235, 190, 0)))
+        p.setPen(QPen(QBrush(hi_grad), 0.45 * s, Qt.SolidLine, Qt.RoundCap))
+        p.drawLine(QPointF(-10.0 * s, -21.75 * s), QPointF(10.0 * s, -21.75 * s))
+        p.setPen(Qt.NoPen)
 
-        # Rafiq sleeping inside box
+        # Recessed inner bay
+        bay_rect = QRectF(-12.5 * s, -20.5 * s, 25.0 * s, 18.8 * s)
+        bay = QPainterPath()
+        bay.addRoundedRect(bay_rect, 3.0 * s, 3.0 * s)
+        bay_grad = QLinearGradient(QPointF(0.0, bay_rect.top()), QPointF(0.0, bay_rect.bottom()))
+        bay_grad.setColorAt(0.0, _c("#020d09"))
+        bay_grad.setColorAt(0.55, _c("#061e16"))
+        bay_grad.setColorAt(1.0, _c("#0b3024"))
+        p.setBrush(QBrush(bay_grad))
+        p.drawPath(bay)
+
+        # Soft charging ambient glow inside the bay while docked
+        if is_charging:
+            glow = QRadialGradient(QPointF(0.0, -3.5 * s), 13.0 * s)
+            glow.setColorAt(0.0, _c((184, 255, 0, int(18 + 22 * pulse))))
+            glow.setColorAt(0.55, _c((0, 168, 107, int(16 + 14 * pulse))))
+            glow.setColorAt(1.0, _c((0, 168, 107, 0)))
+            p.save()
+            p.setClipPath(bay)
+            p.setBrush(QBrush(glow))
+            p.drawRect(bay_rect)
+            p.restore()
+
+        # Current malachite screen-bot Rafiq sleeping inside the bay
         if self._state == "in_box_sleeping":
-            sleep_breath = math.sin(self._frame * 0.027) * 1.0  # halved with the tick rate
-            p.fillRect(QRectF(-6*s, (-14*s) + sleep_breath, 12*s, 13*s), _c("#ffffff"))
-            p.fillRect(QRectF(-3*s, (-11*s) + sleep_breath, 2*s, 1*s), _c("#061a14"))
-            p.fillRect(QRectF(1*s, (-11*s) + sleep_breath, 2*s, 1*s), _c("#061a14"))
-            p.fillRect(QRectF(-1*s, (-11*s) + sleep_breath, 2*s, 1*s), _c("#061a14"))
+            p.save()
+            p.setClipPath(bay)
+            p.translate(0.0, 2.7 * s)
+            orig_shadow = self._draw_ground_shadow
+            self._draw_ground_shadow = lambda _painter: None
+            try:
+                self._draw_white_inflatable_rafiq(p, s * 0.88)
+            finally:
+                self._draw_ground_shadow = orig_shadow
+            p.restore()
 
-            # Floating z
-            z_prog = (self._frame % 110) / 110.0  # doubled period at the halved tick rate
-            p.setFont(QFont("Consolas", 8, QFont.Bold))
-            p.setPen(_c("#ffffff"))
-            p.drawText(int(2 * s), int(-18 * s - (z_prog * 8)), "z")
+            # Front dock lip / charging rail so Rafiq feels tucked inside
+            lip_rect = QRectF(-12.7 * s, -4.0 * s, 25.4 * s, 2.6 * s)
+            lip = QPainterPath()
+            lip.addRoundedRect(lip_rect, 1.0 * s, 1.0 * s)
+            lip_grad = QLinearGradient(QPointF(0.0, lip_rect.top()), QPointF(0.0, lip_rect.bottom()))
+            lip_grad.setColorAt(0.0, _c("#0f4735"))
+            lip_grad.setColorAt(1.0, _c("#041610"))
+            p.setBrush(QBrush(lip_grad))
+            p.setPen(QPen(_c((0, 168, 107, 130)), 0.35 * s))
+            p.drawPath(lip)
+            p.setPen(Qt.NoPen)
 
-        p.fillRect(QRectF(-11*s, -2*s, 22*s, 2*s), _c("#03100c"))
+            # Floating z's in soft acid-lime/mint matching the bot's eyes
+            z_prog = (self._frame % 110) / 110.0
+            for idx, (offset_x, delay, size_pt) in enumerate(((6.2, 0.0, 8), (9.4, 0.48, 6))):
+                tp = (z_prog + delay) % 1.0
+                alpha = int(235 * math.sin(tp * math.pi))
+                p.setFont(QFont("Consolas", round(size_pt * s / BASE_SCALE), QFont.Bold))
+                p.setPen(_c((210, 255, 160, alpha)))
+                zx = (offset_x + math.sin(tp * math.pi * 2.0) * 0.9) * s
+                zy = (-20.8 - tp * 7.5) * s
+                p.drawText(QPointF(zx, zy), "z")
+            p.setPen(Qt.NoPen)
+
+        # Top charging indicator pill
+        ind_rect = QRectF(-3.8 * s, -22.05 * s, 7.6 * s, 1.1 * s)
+        ind_alpha = int(170 + 85 * pulse) if is_charging else 120
+        ind_color = (184, 255, 0, ind_alpha) if is_charging else (0, 168, 107, ind_alpha)
+        p.setBrush(_c(ind_color))
+        p.drawRoundedRect(ind_rect, 0.55 * s, 0.55 * s)
+
+        # Side charge-level bars on the left bezel
+        for i in range(3):
+            lit = is_charging and (((self._frame // 15) % 3) >= i)
+            bar_color = "#b8ff00" if lit else "#144636"
+            p.setBrush(_c(bar_color))
+            p.drawRoundedRect(
+                QRectF(-13.95 * s, (-9.0 - i * 3.0) * s, 1.0 * s, 2.0 * s),
+                0.4 * s,
+                0.4 * s,
+            )
+
+        # Base plinth
+        plinth_rect = QRectF(-15.5 * s, -1.8 * s, 31.0 * s, 2.0 * s)
+        p.setBrush(_c("#03100c"))
+        p.drawRoundedRect(plinth_rect, 1.0 * s, 1.0 * s)
         p.restore()
 
     # --- 2.5D GROUND SHADOW ---
@@ -597,18 +809,24 @@ class AvatarWindow(QWidget):
         # Still the one "normal body" entry point: paintEvent, the hover hit
         # test and the tests all call this name, so the drawing was swapped
         # inside it rather than renamed at every call site.
+        is_sleeping = self._state == "in_box_sleeping"
         is_waddling = (self._state in ("waddling", "walking_to_box", "working"))
         waddle_freq = 0.03 if self._state == "working" else 0.045
         phase = math.sin(self._frame * waddle_freq)
         waddle = phase * 0.05 if is_waddling else 0.0
         bounce = abs(phase) * -1.0 if is_waddling else 0.0
-        breathe = math.sin(self._frame * 0.05) * 0.35  # slow idle body rise
+        if is_sleeping:
+            breathe = math.sin(self._frame * 0.027) * 0.3
+            head_lag = math.sin(self._frame * 0.027 - 0.5) * 0.25
+            head_tilt = 2.8 + math.sin(self._frame * 0.027) * 0.8
+        else:
+            breathe = math.sin(self._frame * 0.05) * 0.35  # slow idle body rise
+            # Head lags behind the body (overlapping action) and glances down while
+            # walking; locking it rigid is what makes a bob read as one sliding
+            # cut-out.
+            head_lag = math.sin(self._frame * 0.05 - 0.7) * 0.22
+            head_tilt = phase * 3.0 if is_waddling else 0.0
         y = bounce + breathe
-        # Head lags behind the body (overlapping action) and glances down while
-        # walking; locking it rigid is what makes a bob read as one sliding
-        # cut-out.
-        head_lag = math.sin(self._frame * 0.05 - 0.7) * 0.22
-        head_tilt = phase * 3.0 if is_waddling else 0.0
 
         inflate_scale_y = 1.0
         inflate_scale_x = 1.0
@@ -788,29 +1006,46 @@ class AvatarWindow(QWidget):
         p.setBrush(QBrush(glass_hi))
         p.drawRect(screen_rect)
 
-        # Eyes: two acid-lime squares, lit while working, dimmed otherwise.
+        # Eyes: two acid-lime squares when awake, dimmed closed arcs when sleeping.
         working = self._state == "working"
-        eye_glow = (255, 255, 255, 205) if working else (188, 255, 40, 165)
-        if working:
-            pulse = 0.5 + 0.5 * math.sin(self._frame * 0.12)
+        if is_sleeping:
+            pulse = 0.25 + 0.2 * math.sin(self._frame * 0.027)
+            for ex in (-1.9, 1.9):
+                halo = QRadialGradient(QPointF(ex, -18.7), 2.5)
+                halo.setColorAt(0.0, _c((184, 255, 0, int(18 + 30 * pulse))))
+                halo.setColorAt(1.0, _c((184, 255, 0, 0)))
+                p.setBrush(QBrush(halo))
+                p.drawEllipse(QRectF(ex - 2.5, -21.2, 5.0, 5.0))
+            p.setBrush(Qt.NoBrush)
+            p.setPen(QPen(_c((184, 255, 0, int(165 + 70 * pulse))), 0.78, Qt.SolidLine, Qt.RoundCap))
+            for ex in (-1.9, 1.9):
+                lid = QPainterPath()
+                lid.moveTo(QPointF(ex - 1.2, -18.9))
+                lid.quadTo(QPointF(ex, -17.95), QPointF(ex + 1.2, -18.9))
+                p.drawPath(lid)
+            p.setPen(Qt.NoPen)
         else:
-            pulse = 0.35
-        for ex in (-1.7, 1.7):
-            halo = QRadialGradient(QPointF(ex, -19.0), 3.0)
-            halo.setColorAt(0.0, _c((184, 255, 0, int(24 + 66 * pulse))))
-            halo.setColorAt(1.0, _c((184, 255, 0, 0)))
-            p.setBrush(QBrush(halo))
-            p.drawEllipse(QRectF(ex - 3.0, -22.0, 6.0, 6.0))
-        for ex in (-1.7, 1.7):
-            eye = QRectF(ex - 0.95, -20.45, 1.9, 2.5)
-            eye_grad = QLinearGradient(QPointF(0.0, -20.05), QPointF(0.0, -17.05))
-            eye_grad.setColorAt(0.0, _c("#eaffb0"))
-            eye_grad.setColorAt(0.6, _c(ACID))
-            eye_grad.setColorAt(1.0, _c("#7fbf00"))
-            p.setBrush(QBrush(eye_grad))
-            p.drawRoundedRect(eye, 0.3, 0.3)
-            p.setBrush(_c(eye_glow))
-            p.drawRoundedRect(eye.adjusted(0.24, 0.2, -0.26, -1.55), 0.14, 0.14)
+            eye_glow = (255, 255, 255, 205) if working else (188, 255, 40, 165)
+            if working:
+                pulse = 0.5 + 0.5 * math.sin(self._frame * 0.12)
+            else:
+                pulse = 0.35
+            for ex in (-1.7, 1.7):
+                halo = QRadialGradient(QPointF(ex, -19.0), 3.0)
+                halo.setColorAt(0.0, _c((184, 255, 0, int(24 + 66 * pulse))))
+                halo.setColorAt(1.0, _c((184, 255, 0, 0)))
+                p.setBrush(QBrush(halo))
+                p.drawEllipse(QRectF(ex - 3.0, -22.0, 6.0, 6.0))
+            for ex in (-1.7, 1.7):
+                eye = QRectF(ex - 0.95, -20.45, 1.9, 2.5)
+                eye_grad = QLinearGradient(QPointF(0.0, -20.05), QPointF(0.0, -17.05))
+                eye_grad.setColorAt(0.0, _c("#eaffb0"))
+                eye_grad.setColorAt(0.6, _c(ACID))
+                eye_grad.setColorAt(1.0, _c("#7fbf00"))
+                p.setBrush(QBrush(eye_grad))
+                p.drawRoundedRect(eye, 0.3, 0.3)
+                p.setBrush(_c(eye_glow))
+                p.drawRoundedRect(eye.adjusted(0.24, 0.2, -0.26, -1.55), 0.14, 0.14)
         p.restore()
         p.setPen(Qt.NoPen)
 

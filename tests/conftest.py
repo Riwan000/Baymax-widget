@@ -1,3 +1,4 @@
+import os
 import shutil
 import sqlite3
 import sys
@@ -6,6 +7,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "hooks"))
+
+# Set in the real environment, not monkeypatched, so hook subprocesses inherit
+# it: one run against a fake HOME sidesteps the widget's single-instance lock
+# and leaves a stray copy on the developer's desktop.
+os.environ["WIDGET_NO_SPAWN"] = "1"
 
 
 import pytest
