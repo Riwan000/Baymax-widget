@@ -29,7 +29,14 @@ Processes talking through the filesystem (`~/.claude/widget-status/`):
    are async status writes; `PermissionRequest` is synchronous and its stdout
    is the approve/deny decision (see below).
 2. `hooks/antigravity_status.py` — invoked by Google Antigravity on PreInvocation, PreToolUse, PostToolUse, and Stop events.
-3. `app.py` + `ui/` — polls the status directory every 2s via `status_store.py`, renders a row per session with official tool source icons (Claude, Antigravity), and coordinates the Baymax desktop companion avatar (`ui/avatar_window.py`).
+3. `app.py` + `ui/` — polls the status directory every 2s via `status_store.py`, renders a row per session with official tool source icons (Claude, Antigravity, OpenCode), and coordinates the Rafiq desktop companion avatar (`ui/avatar_window.py`).
+
+`opencode_sessions.py` is the third source and the only one that is not a
+hook: OpenCode has no external hook process, so its live sessions are read
+read-only from its own SQLite database (`~/.local/share/opencode/*.db`) and
+appended by `status_store.get_sessions()`. It must stay a pure reader - a
+locked or reshaped database yields no OpenCode rows and must never raise into
+the widget's own hook-driven list.
 
 `status_store.py` is imported only by the UI side. `focus_session.ps1` is
 spawned on row click to foreground a session's terminal or window.
@@ -88,6 +95,12 @@ directory must follow the same convention or it'll be parsed as a session.
 
 ## Token accounting
 
+The Claude-transcript and OpenCode readers live in `hooks/agent_usage.py`, a
+byte-for-byte copy of `engineer-harness/harness_core/agent_usage.py` (stdlib-only,
+so the hook constraint above still holds). Never edit the copy: change the harness
+file and run `python -m harness_cli sync-usage --target <this repo>` there.
+`tests/test_agent_usage_sync.py` enforces it when `ENGINEER_HARNESS_DIR` is set.
+
 Easy to get subtly wrong; all three rules exist because the naive version was
 wrong:
 
@@ -100,6 +113,22 @@ wrong:
 - No recorded offset (a resumed session where `UserPromptSubmit` never fired)
   means **skip the token field**, never sum from 0 — that would count the whole
   transcript as one turn.
+
+There are two context figures, and they are not interchangeable:
+
+- `contextTokens` / `context_tokens` — cumulative prompt size across every
+  turn. For the Claude and Antigravity hooks this happens to *already* be the
+  latest turn's size (`latest_context_size` reads the transcript tail), but
+  OpenCode's `session_v2` exposes only running totals, so there it climbs into
+  the millions from ordinary use. Rendered as the `Σ` pill, OpenCode rows only.
+- `contextWindow` / `context_window` — the **current** window: the latest
+  turn's prompt size. OpenCode computes it in `opencode_sessions._latest_context_window`
+  from the newest assistant `session_message` row that carries a `tokens`
+  block (walking back past interrupted turns that have none); the hooks set it
+  equal to `contextTokens`, so hook rows draw a single `ctx` pill. The
+  "large context" notification keys off this field, not the cumulative one —
+  keying it off the cumulative total would fire on every OpenCode session the
+  moment it passed 150k of lifetime traffic.
 
 ## Conventions
 
