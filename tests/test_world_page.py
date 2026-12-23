@@ -14,6 +14,7 @@ import sys
 import pytest
 
 from companion.dashboard import app_window
+from companion.dashboard.icon import MISSION_CONTROL_APP_ID, WORLD_APP_ID
 
 ROOT = Path(__file__).resolve().parent.parent
 WORLD = ROOT / "companion" / "dashboard" / "static" / "world"
@@ -72,6 +73,34 @@ def test_world_window_drops_the_flags_it_inherits_from_mission_control():
 
 def test_world_window_flags_can_be_overridden():
     assert flags_in_world_window(RAFIQ_WORLD_CHROMIUM_FLAGS="--custom") == "--custom"
+
+
+def test_world_window_gives_back_the_flags_it_inherited():
+    # The widget it can restart would otherwise pass World's flags on to the
+    # next Mission Control, which only sets its own when none are present.
+    code = (
+        "import os; from companion.dashboard import world_window as w\n"
+        "class View:\n"
+        "    def page(self): return self\n"
+        "    def setBackgroundColor(self, color): pass\n"
+        "w.app_window.MissionControlWindow.__init__ = lambda self: setattr(self, 'view', View())\n"
+        "window = w.WorldWindow.__new__(w.WorldWindow); w.WorldWindow.__init__(window)\n"
+        "print(os.environ.get('QTWEBENGINE_CHROMIUM_FLAGS'))"
+    )
+    env = {k: v for k, v in os.environ.items() if k != "QTWEBENGINE_CHROMIUM_FLAGS"}
+    for inherited, expected in ((None, "None"), ("--mission-control", "--mission-control")):
+        extra = {} if inherited is None else {"QTWEBENGINE_CHROMIUM_FLAGS": inherited}
+        result = subprocess.run(
+            [sys.executable, "-c", code], cwd=ROOT, env={**env, **extra},
+            capture_output=True, text=True, timeout=60,
+        )
+        assert result.stdout.strip() == expected, result.stderr
+
+
+def test_world_has_its_own_taskbar_identity():
+    source = (ROOT / "companion" / "dashboard" / "world_window.py").read_text(encoding="utf-8")
+    assert "APP_ID = WORLD_APP_ID" in source
+    assert WORLD_APP_ID != MISSION_CONTROL_APP_ID
 
 
 def test_open_world_starts_a_separate_process(monkeypatch):

@@ -98,7 +98,7 @@ function windowTextures() {
       ctx.fillRect((i % TILES) * cell + cell * 0.2, Math.floor(i / TILES) * cell + cell * 0.18, cell * 0.6, cell * 0.56);
     });
   });
-  const map = paint("#3f6a5b", "#b9d8c9", "#17342a");
+  const map = paint("#3f6a5b", "#2a4d41", "#17342a");
   const glow = paint("#000000", "#ffdf9e", "#000000");
   for (const texture of [map, glow]) texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
   return { map, glow };

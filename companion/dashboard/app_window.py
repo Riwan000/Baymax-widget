@@ -62,7 +62,6 @@ from companion.dashboard.icon import (
 )
 
 INSTANCE_KEY = "rafiq-mission-control"
-APP_ID = MISSION_CONTROL_APP_ID
 
 
 def probe_server(port, timeout=0.6):
@@ -190,6 +189,7 @@ class _MissionControlPage(QWebEnginePage):
 class MissionControlWindow(QMainWindow):
     # What world_window.py changes for its own window.
     PAGE_PATH = "/"
+    APP_ID = MISSION_CONTROL_APP_ID
     TITLE = "Workspace Console"
     SETTINGS_NAME = "MissionControl"
     SCRIPT_PATH = Path(__file__).resolve()
@@ -224,7 +224,7 @@ class MissionControlWindow(QMainWindow):
 
         apply_window_taskbar_identity(
             self,
-            app_id=APP_ID,
+            app_id=self.APP_ID,
             script_path=self.SCRIPT_PATH,
             display_name=self.TITLE,
         )
@@ -233,7 +233,7 @@ class MissionControlWindow(QMainWindow):
         super().showEvent(event)
         apply_window_taskbar_identity(
             self,
-            app_id=APP_ID,
+            app_id=self.APP_ID,
             script_path=self.SCRIPT_PATH,
             display_name=self.TITLE,
         )
@@ -265,7 +265,7 @@ class MissionControlWindow(QMainWindow):
 
 def main(window_class=MissionControlWindow, instance_key=INSTANCE_KEY):
     # Own taskbar identity (otherwise Windows groups it under python.exe)
-    set_process_app_id(APP_ID)
+    set_process_app_id(window_class.APP_ID)
 
     QApplication.setAttribute(Qt.AA_ShareOpenGLContexts)
     app = QApplication(sys.argv)

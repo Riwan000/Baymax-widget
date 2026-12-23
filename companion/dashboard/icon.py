@@ -28,6 +28,7 @@ ICON_SIZES = (16, 24, 32, 48, 64, 128, 256)
 
 COMPANION_APP_ID = "Rafiq.AI.Companion"
 MISSION_CONTROL_APP_ID = "Rafiq.AI.MissionControl"
+WORLD_APP_ID = "Rafiq.AI.World"
 
 _CACHED_HICONS = {}
 

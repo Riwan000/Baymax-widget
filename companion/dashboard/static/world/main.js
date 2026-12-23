@@ -14,6 +14,8 @@ const $ = id => document.getElementById(id);
 const token = document.querySelector('meta[name="rafiq-token"]').content;
 const motion = matchMedia("(prefers-reduced-motion: reduce)");
 
+const LOST_GRAPHICS = "The graphics driver restarted. If the world doesn't come back, close this window and open it again.";
+
 function notice(text) {
   $("notice").textContent = text;
   $("notice").hidden = !text;
@@ -27,6 +29,7 @@ function start(renderer) {
   let selected = null;
   let lastFrame = 0;
   let pending = 0;
+  let contextLost = false;
   const stats = { frames: 0, polls: 0, labels: 0 };
 
   const wake = () => {
@@ -100,7 +103,9 @@ function start(renderer) {
     const first = world.projects.size === 0;
     if (world.apply(model)) frameWorld(first);
     if (selected && !world.projects.has(selected)) selected = null;
-    notice(projects ? "" : "No projects yet. Start a coding session and its building will appear here.");
+    // Polls keep succeeding while the picture is gone, and must not hide why.
+    if (contextLost) notice(LOST_GRAPHICS);
+    else notice(projects ? "" : "No projects yet. Start a coding session and its building will appear here.");
     wake();
   }
 
@@ -139,9 +144,11 @@ function start(renderer) {
 
   renderer.domElement.addEventListener("webglcontextlost", event => {
     event.preventDefault();
-    notice("The graphics driver restarted. Restoring the world…");
+    contextLost = true;
+    notice(LOST_GRAPHICS);
   });
   renderer.domElement.addEventListener("webglcontextrestored", () => {
+    contextLost = false;
     renderer.shadowMap.needsUpdate = true;
     notice("");
     wake();
