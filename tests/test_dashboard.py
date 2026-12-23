@@ -1,5 +1,6 @@
-"""Unit and integration tests for Baymax Mission Control FastAPI backend."""
+"""Unit and integration tests for Rafiq Mission Control FastAPI backend."""
 
+import base64
 import csv
 from datetime import datetime, timezone
 import json
@@ -9,6 +10,7 @@ from fastapi.testclient import TestClient
 
 import status_store
 from companion.brain import memory
+from companion.dashboard import server as server_module
 from companion.dashboard.server import create_app
 from companion.health.sensor import health_manager
 
@@ -36,7 +38,7 @@ def test_env(tmp_path, monkeypatch):
     # The guard rejects any Host but 127.0.0.1/localhost:<port> and any /api
     # call without the per-launch token, so the default client speaks as the
     # legit Mission Control page would.
-    client = TestClient(app, base_url=BASE_URL, headers={"X-Baymax-Token": TEST_TOKEN})
+    client = TestClient(app, base_url=BASE_URL, headers={"X-Rafiq-Token": TEST_TOKEN})
     return {
         "app": app,
         "client": client,
@@ -54,12 +56,16 @@ def test_ping_and_index(test_env):
     assert r.status_code == 200
     data = r.json()
     assert data["ok"] is True
-    assert data["service"] == "baymax-mission-control"
+    assert data["service"] == "rafiq-mission-control"
+    # Lets app_window.py notice a daemon running older code than its own.
+    from companion.dashboard import server as server_module
+
+    assert data["source"] == server_module.SOURCE_HASH
 
     # Test index HTML
     r_index = client.get("/")
     assert r_index.status_code == 200
-    assert "Baymax Mission Control" in r_index.text
+    assert "Workspace Console" in r_index.text
     assert "<!DOCTYPE html>" in r_index.text
 
 
@@ -277,16 +283,40 @@ def test_openrouter_endpoint(test_env, monkeypatch):
     assert snap["openrouter"]["formatted"] == "$1.02"
 
 
-
 # --- Request guard: Host allow-list, per-launch token, Origin check ----------
 
 def test_index_injects_token_and_forbids_framing(test_env):
     r = test_env["client"].get("/")
     assert r.status_code == 200
     assert TEST_TOKEN in r.text
-    assert "__BAYMAX_TOKEN__" not in r.text
+    assert "__RAFIQ_TOKEN__" not in r.text
+    assert "__RAFIQ_FACE__" not in r.text
     assert r.headers["x-frame-options"] == "DENY"
     assert "frame-ancestors 'none'" in r.headers["content-security-policy"]
+
+
+def test_header_face_is_the_rendered_avatar(tmp_path, monkeypatch):
+    """The header art is inlined, not linked.
+
+    An <img> cannot send the X-Rafiq-Token header, and the only path allowed
+    to carry the token in a query string is /api/events - so serving the face
+    as a route would have meant widening that. A data URI keeps the header
+    authenticated-by-omission instead.
+    """
+    png = b"\x89PNG\r\n\x1a\n" + b"payload"
+    face = tmp_path / "rafiq-head.png"
+    face.write_bytes(png)
+    monkeypatch.setattr(server_module, "HEAD_FACE_PATH", face)
+
+    markup = server_module._face_markup()
+    assert '<img class="face" src="data:image/png;base64,' in markup
+    encoded = markup.split("base64,", 1)[1].split('"', 1)[0]
+    assert base64.b64decode(encoded) == png
+
+
+def test_header_face_falls_back_when_the_png_is_missing(tmp_path, monkeypatch):
+    monkeypatch.setattr(server_module, "HEAD_FACE_PATH", tmp_path / "absent.png")
+    assert server_module._face_markup() == server_module.FACE_FALLBACK
 
 
 @pytest.mark.parametrize("host", [
@@ -325,7 +355,7 @@ def test_api_requires_token(test_env):
         ("GET", "/openapi.json"),
     ):
         assert anonymous.request(method, path).status_code == 401, path
-        wrong = anonymous.request(method, path, headers={"X-Baymax-Token": "nope"})
+        wrong = anonymous.request(method, path, headers={"X-Rafiq-Token": "nope"})
         assert wrong.status_code == 401, path
 
 
@@ -467,7 +497,7 @@ def test_expired_claude_request_reports_terminal(test_env, monkeypatch):
     monkeypatch.setattr(permission_delivery, "CLAUDE_ACK_TIMEOUT_SECONDS", 0.1)
     status_dir = test_env["status_dir"]
     (status_dir / "cc.json").write_text(json.dumps({
-        "sessionId": "cc-3", "tool": "claude", "status": "permission", "project": "widget",
+        "sessionId": "cc-3", "tool": "claude", "status": "permission", "project": "widget", "alertFull": "Bash: ls",
         "alertChoices": ["allow", "deny"], "permRequestId": "d" * 32, "updatedAt": time.time(),
     }), encoding="utf-8")
     client = test_env["client"]
@@ -521,3 +551,326 @@ def test_stale_page_cannot_approve_newer_prompt(test_env):
         r = client.post("/api/sessions/agy-2/permission", json=body)
         assert r.status_code == 409
     assert not list(status_dir.glob("_perm_response_*"))
+
+
+def write_pending(status_dir, session_id, **over):
+    record = {
+        "sessionId": session_id, "tool": "claude", "status": "permission", "project": "widget",
+        "alertChoices": ["allow", "deny"], "permRequestId": "e" * 32,
+        "alertFull": "Bash: ls", "updatedAt": time.time(), **over,
+    }
+    (status_dir / f"{session_id}.json").write_text(json.dumps(record), encoding="utf-8")
+
+
+def test_a_prompt_id_only_answers_its_own_waiting_session(test_env):
+    client = test_env["client"]
+    status_dir = test_env["status_dir"]
+    write_pending(status_dir, "one")
+    write_pending(status_dir, "two")
+    ids = {s["id"]: s["prompt_id"] for s in client.get("/api/sessions").json()}
+    crossed = client.post("/api/sessions/two/permission", json={"decision": "allow", "prompt_id": ids["one"]})
+    assert crossed.status_code == 409
+
+    always = client.post("/api/sessions/one/permission", json={"decision": "always", "prompt_id": ids["one"]})
+    assert always.status_code == 400
+
+    write_pending(status_dir, "one", status="running")
+    late = client.post("/api/sessions/one/permission", json={"decision": "allow", "prompt_id": ids["one"]})
+    assert late.status_code == 409
+    assert not list(status_dir.glob("_perm_response_*"))
+
+
+def test_sessions_say_when_the_request_text_was_cut(test_env):
+    status_dir = test_env["status_dir"]
+    write_pending(status_dir, "whole")
+    write_pending(status_dir, "long", alertFull="Bash: " + "x" * 1994)
+    cut = {s["id"]: s["alert_cut"] for s in test_env["client"].get("/api/sessions").json()}
+    assert cut == {"whole": False, "long": True}
+
+
+@pytest.fixture
+def todo_env(test_env, tmp_path, monkeypatch):
+    # The server resolves the manager singleton; point it at the temp DB and a
+    # temp notes dir so the todo.md mirror never lands in the real notes hub.
+    from companion import todo as todo_module
+    manager = todo_module.TodoManager(db_path=test_env["db"], notes_dir=tmp_path / "notes")
+    monkeypatch.setattr(todo_module, "_todo_manager_instance", manager)
+    return {**test_env, "manager": manager}
+
+
+def test_todo_add_list_and_mirror(todo_env):
+    client = todo_env["client"]
+    r = client.post("/api/todos", json={"title": "Ship the PR", "project": "Rafiq-widget"})
+    assert r.status_code == 200
+    body = client.get("/api/todos").json()
+    assert [t["title"] for t in body["todos"]] == ["Ship the PR"]
+    assert body["summary"]["open_today"] == 1
+    assert "Ship the PR" in todo_env["manager"].mirror_path().read_text(encoding="utf-8")
+
+
+def test_todo_complete_star_drop(todo_env):
+    client = todo_env["client"]
+    a = client.post("/api/todos", json={"title": "A"}).json()["id"]
+    b = client.post("/api/todos", json={"title": "B"}).json()["id"]
+
+    assert client.post(f"/api/todos/{b}/star").status_code == 200
+    assert client.get("/api/todos").json()["todos"][0]["title"] == "B"
+    client.post(f"/api/todos/{b}/star")  # re-star clears it
+    assert not any(t["is_must_win"] for t in client.get("/api/todos").json()["todos"])
+
+    assert client.post(f"/api/todos/{a}/complete").status_code == 200
+    assert client.post(f"/api/todos/{b}/drop").status_code == 200
+    body = client.get("/api/todos").json()
+    assert body["todos"] == []
+    assert body["summary"]["done_today"] == 1
+
+
+def test_todo_rejects_bad_input(todo_env):
+    client = todo_env["client"]
+    assert client.post("/api/todos", json={"title": "x", "recurrence": "hourly"}).status_code == 400
+    assert client.post("/api/todos", json={"title": ""}).status_code == 422
+    assert client.post("/api/todos/9999/complete").status_code == 404
+    assert client.post("/api/todos/9999/star").status_code == 404
+
+
+def test_todo_requires_token(todo_env):
+    anonymous = TestClient(todo_env["app"], base_url=BASE_URL)
+    assert anonymous.post("/api/todos", json={"title": "sneaky"}).status_code in (401, 403)
+    assert todo_env["manager"].list_todos() == []
+
+
+def test_index_is_served_from_the_copy_cached_at_startup(test_env, monkeypatch):
+    # The daemon on the port outlives the Mission Control window, so a server
+    # change only lands when the widget restarts. Re-reading index.html per
+    # request meant a stale daemon served the *new* tab against routes it never
+    # registered. Pin the page to the process's own copy instead.
+    from companion.dashboard import server as server_module
+
+    assert (server_module.STATIC_DIR / "index.html").read_text(encoding="utf-8") == (
+        server_module.INDEX_HTML
+    )
+    monkeypatch.setattr(server_module, "INDEX_HTML", "<b>cached __RAFIQ_TOKEN__</b>")
+    r = test_env["client"].get("/")
+    assert r.text == f"<b>cached {TEST_TOKEN}</b>"
+    # The file itself is untouched; only what the running process serves changed.
+    assert "Workspace Console" in (server_module.STATIC_DIR / "index.html").read_text(
+        encoding="utf-8"
+    )
+
+
+def test_app_window_flags_a_daemon_running_older_code(monkeypatch):
+    from companion.dashboard import app_window
+    from companion.dashboard import server as server_module
+
+    monkeypatch.setattr(app_window, "probe_server", lambda port: None)
+    assert app_window.server_is_stale(TEST_PORT) is False  # nothing listening yet
+
+    monkeypatch.setattr(
+        app_window, "probe_server", lambda port: {"ok": True, "source": server_module.SOURCE_HASH}
+    )
+    assert app_window.server_is_stale(TEST_PORT) is False  # our own code
+
+    monkeypatch.setattr(app_window, "probe_server", lambda port: {"ok": True, "source": "0ldc0de"})
+    assert app_window.server_is_stale(TEST_PORT) is True
+
+    # A daemon predating the field entirely is equally stale.
+    monkeypatch.setattr(app_window, "probe_server", lambda port: {"ok": True})
+    assert app_window.server_is_stale(TEST_PORT) is True
+
+
+# --- Rafiq World: page, assets and data --------------------------------------
+
+WORLD_TEST_FILES = {
+    "index.html": b'<!DOCTYPE html><meta name="rafiq-token" content="__RAFIQ_TOKEN__">',
+    "main.js": b"export const placeholder = '__RAFIQ_TOKEN__';",
+    "style.css": b"body { margin: 0; }",
+    "names.json": b'{"a": 1}',
+}
+WORLD_ASSET_PATHS = ("/world/main.js", "/world/style.css", "/world/names.json")
+
+
+@pytest.fixture
+def world_env(test_env, monkeypatch):
+    """A fixed set of World files and a stubbed model, so these tests depend on
+    neither the real page nor this machine's projects."""
+    monkeypatch.setattr(server_module, "WORLD_FILES", dict(WORLD_TEST_FILES))
+    monkeypatch.setattr(server_module.world_sources, "get_world", lambda: {"projects": ["stub"]})
+    app = create_app(port=TEST_PORT, token=TEST_TOKEN)
+    return {
+        "app": app,
+        "client": TestClient(app, base_url=BASE_URL, headers={"X-Rafiq-Token": TEST_TOKEN}),
+        "anonymous": TestClient(app, base_url=BASE_URL),
+    }
+
+
+def _guard_check(path, method="GET", query=b""):
+    # Straight to the guard, because the HTTP client tidies "../" out of a URL
+    # before sending it and a hostile client would not.
+    return server_module.LocalOnlyGuard(None, TEST_PORT, TEST_TOKEN).check({
+        "type": "http",
+        "method": method,
+        "path": path,
+        "query_string": query,
+        "headers": [(b"host", f"127.0.0.1:{TEST_PORT}".encode())],
+    })
+
+
+def test_world_data_needs_the_header_token(world_env):
+    anonymous = world_env["anonymous"]
+    assert anonymous.get("/api/world").status_code == 401
+    assert anonymous.get("/api/world", headers={"X-Rafiq-Token": "nope"}).status_code == 401
+    assert anonymous.get(f"/api/world?token={TEST_TOKEN}").status_code == 401
+
+    r = world_env["client"].get("/api/world")
+    assert r.status_code == 200
+    assert r.json() == {"projects": ["stub"]}
+
+
+def test_world_page_hands_out_the_token_under_a_strict_policy(world_env):
+    r = world_env["anonymous"].get("/world")
+    assert r.status_code == 200
+    assert r.headers["content-type"] == "text/html; charset=utf-8"
+    assert f'<meta name="rafiq-token" content="{TEST_TOKEN}">' in r.text
+    assert "__RAFIQ_TOKEN__" not in r.text
+    for name, value in server_module.INDEX_SECURITY_HEADERS.items():
+        if name != "Content-Security-Policy":
+            assert r.headers[name] == value
+    assert r.headers["x-content-type-options"] == "nosniff"
+
+    policy = dict(
+        part.split(" ", 1) for part in r.headers["content-security-policy"].split("; ")
+    )
+    assert policy == {
+        "default-src": "'none'",
+        "script-src": "'self'",
+        "style-src": "'self'",
+        "style-src-attr": "'unsafe-inline'",
+        "img-src": "'self' blob: data:",
+        "connect-src": "'self'",
+        "base-uri": "'none'",
+        "form-action": "'none'",
+        "frame-ancestors": "'none'",
+    }
+
+
+@pytest.mark.parametrize("path, content_type", [
+    ("/world/main.js", "text/javascript; charset=utf-8"),
+    ("/world/style.css", "text/css; charset=utf-8"),
+    ("/world/names.json", "application/json; charset=utf-8"),
+])
+def test_world_assets_load_without_a_token_and_never_contain_it(world_env, path, content_type):
+    r = world_env["anonymous"].get(path)
+    assert r.status_code == 200
+    assert r.content == WORLD_TEST_FILES[path.rsplit("/", 1)[1]]
+    assert r.headers["content-type"] == content_type
+    assert r.headers["x-content-type-options"] == "nosniff"
+    assert r.headers["cache-control"] == "no-store"
+    assert r.headers["referrer-policy"] == "no-referrer"
+    assert TEST_TOKEN not in r.text
+    assert TEST_TOKEN not in str(r.headers)
+    assert world_env["anonymous"].head(path).status_code == 200
+
+
+@pytest.mark.parametrize("host", ["evil.example:8765", "127.0.0.1:9999", "127.0.0.1"])
+@pytest.mark.parametrize("path", ("/world", "/api/world", "/world/missing.js", *WORLD_ASSET_PATHS))
+def test_world_routes_reject_a_foreign_host(world_env, path, host):
+    r = world_env["client"].get(path, headers={"Host": host})
+    assert r.status_code == 403
+    assert TEST_TOKEN not in r.text
+
+
+@pytest.mark.parametrize("path", [
+    "/world/missing.js",
+    "/world/index.html",
+    "/world/MAIN.JS",
+    "/world/main.js/",
+    "/world/main.js%00",
+    "/world/%2e%2e/index.html",
+    "/world/..%2findex.html",
+    "/world/..%5cindex.html",
+    "/world/%2e%2e%2f%2e%2e%2fserver.py",
+    "/world/..%252findex.html",
+    "/world/x%2fmain.js",
+    "/world/C:%5cWindows%5cwin.ini",
+])
+def test_unknown_and_traversal_names_are_refused(world_env, path):
+    r = world_env["anonymous"].get(path, follow_redirects=False)
+    assert r.status_code == 401
+    # Holding the token must not turn a name into a file path either.
+    r = world_env["client"].get(path, follow_redirects=False)
+    assert r.status_code in (307, 404)
+    assert "FastAPI" not in r.text
+
+
+@pytest.mark.parametrize("path", [
+    "/world/", "/world/../index.html", "/world/../world/main.js", "/world/./main.js",
+    "/world//main.js", "/world/main.js?x", "/worldmain.js", "/world/..\\index.html",
+])
+def test_guard_exempts_whole_asset_paths_only(world_env, path):
+    assert _guard_check(path)[0] == 401
+    assert _guard_check("/world/main.js") is None
+
+
+def test_world_exemption_covers_only_reads(world_env):
+    for path in WORLD_ASSET_PATHS:
+        for method in ("POST", "PUT", "PATCH", "DELETE", "OPTIONS"):
+            assert world_env["anonymous"].request(method, path).status_code == 401, (method, path)
+        assert world_env["client"].post(path).status_code == 405
+    assert world_env["anonymous"].post("/world").status_code == 405
+
+
+def test_source_hash_changes_with_any_world_file(tmp_path):
+    folder = tmp_path / "world"
+    folder.mkdir()
+    for name, data in WORLD_TEST_FILES.items():
+        (folder / name).write_bytes(data)
+
+    def current():
+        return server_module.compute_source_hash("page", server_module.load_world_files(folder))
+
+    seen = [current()]
+    assert current() == seen[0]
+    for name in WORLD_TEST_FILES:
+        (folder / name).write_bytes(b"changed")
+        seen.append(current())
+    (folder / "main.js").rename(folder / "renamed.js")
+    seen.append(current())
+    (folder / "renamed.js").unlink()
+    seen.append(current())
+    assert len(set(seen)) == len(seen)
+
+
+def test_running_daemon_reports_the_hash_that_includes_world_files():
+    # app_window.py compares this module's constant with what /api/ping sends.
+    assert server_module.SOURCE_HASH == server_module.compute_source_hash(
+        server_module.INDEX_HTML, server_module.WORLD_FILES
+    )
+    assert server_module.SOURCE_HASH != server_module.compute_source_hash(
+        server_module.INDEX_HTML, {**server_module.WORLD_FILES, "layout.js": b"edited"}
+    )
+
+
+def test_only_servable_world_files_are_loaded(tmp_path):
+    for name in ("index.html", "main.js", "notes.md", "other.html", ".env"):
+        (tmp_path / name).write_text("x", encoding="utf-8")
+    (tmp_path / "folder.js").mkdir()
+    assert sorted(server_module.load_world_files(tmp_path)) == ["index.html", "main.js"]
+
+
+def test_missing_world_files_do_not_stop_the_server(test_env, tmp_path, monkeypatch):
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    for folder in (tmp_path / "absent", empty):
+        files = server_module.load_world_files(folder)
+        assert files == {}
+        monkeypatch.setattr(server_module, "WORLD_FILES", files)
+        client = TestClient(create_app(port=TEST_PORT, token=TEST_TOKEN), base_url=BASE_URL)
+        assert client.get("/").status_code == 200
+        assert client.get("/world").status_code == 404
+        assert client.get("/world/main.js").status_code == 401
+
+
+def test_shipped_world_page_carries_the_token_tag(test_env):
+    r = test_env["client"].get("/world")
+    assert r.status_code == 200
+    assert f'<meta name="rafiq-token" content="{TEST_TOKEN}">' in r.text

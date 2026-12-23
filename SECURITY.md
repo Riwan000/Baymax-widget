@@ -16,7 +16,7 @@ either channel:
 - Email the maintainer (see the git history / repository profile).
 
 Please include: what you did, what happened, the exact version/commit, and any
-log lines from `companion/outputs/baymax.log` (scrub tokens first — the log is
+log lines from `companion/outputs/rafiq.log` (scrub tokens first — the log is
 rotated and may contain file paths). You can expect an acknowledgement within a
 few days. This is a hobby project without a bounty, but valid reports are credited
 in the release notes unless you ask otherwise.

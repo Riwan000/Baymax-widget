@@ -1,4 +1,4 @@
-"""Shared local configuration for Baymax Companion.
+"""Shared local configuration for Rafiq Companion.
 
 Resolves user identity, machine name, and workspace directories from
 environment variables and ``companion/data/config.json``, falling back to
@@ -31,11 +31,11 @@ def load_raw_config(config_path=None):
 def get_user_name(profile=None, config_path=None):
     """Returns the user's display name for greetings and system prompts.
 
-    Precedence: BAYMAX_USER_NAME env var -> config.json ``user_name`` ->
+    Precedence: RAFIQ_USER_NAME env var -> config.json ``user_name`` ->
     SQLite profile ``name`` (usually populated from git config) -> OS user ->
     ``"Developer"``.
     """
-    env_name = os.environ.get("BAYMAX_USER_NAME", "").strip()
+    env_name = os.environ.get("RAFIQ_USER_NAME", "").strip()
     if env_name:
         return env_name
 
@@ -69,10 +69,10 @@ def get_first_name(profile=None, config_path=None):
 def get_machine_name(profile=None, config_path=None):
     """Returns a friendly name for the current PC.
 
-    Precedence: BAYMAX_MACHINE_NAME env var -> config.json ``machine_name`` ->
+    Precedence: RAFIQ_MACHINE_NAME env var -> config.json ``machine_name`` ->
     SQLite profile ``hostname`` -> ``platform.node()`` -> ``"your PC"``.
     """
-    env_machine = os.environ.get("BAYMAX_MACHINE_NAME", "").strip()
+    env_machine = os.environ.get("RAFIQ_MACHINE_NAME", "").strip()
     if env_machine:
         return env_machine
 
@@ -94,7 +94,7 @@ def get_machine_name(profile=None, config_path=None):
 
 
 def _parse_workspaces_env(raw):
-    """Parses BAYMAX_WORKSPACES entries separated by os.pathsep (';' on Windows).
+    """Parses RAFIQ_WORKSPACES entries separated by os.pathsep (';' on Windows).
 
     Each entry may be ``Label=C:\\path\\to\\dir`` or just ``C:\\path\\to\\dir``
     (in which case the folder name is used as the label).
@@ -123,11 +123,11 @@ def get_workspace_roots(config_path=None):
     """Returns a ``{label: Path}`` map of workspace directories to scan.
 
     Precedence:
-    1. ``BAYMAX_WORKSPACES`` environment variable
+    1. ``RAFIQ_WORKSPACES`` environment variable
     2. ``workspaces`` key in ``companion/data/config.json`` (dict or list)
     3. Existing standard developer folders under the user's home directory
     """
-    env_ws = os.environ.get("BAYMAX_WORKSPACES", "").strip()
+    env_ws = os.environ.get("RAFIQ_WORKSPACES", "").strip()
     if env_ws:
         parsed = _parse_workspaces_env(env_ws)
         if parsed:

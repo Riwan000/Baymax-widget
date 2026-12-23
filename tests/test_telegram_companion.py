@@ -1,4 +1,4 @@
-"""Tests for Phase 2: Baymax Telegram Companion."""
+"""Tests for Phase 2: Rafiq Telegram Companion."""
 
 import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -80,7 +80,7 @@ def test_session_watcher_completed_alert():
             display_status="done",
             started_at=100.0,
             updated_at=140.0,
-            turn_duration=40.0,
+            turn_duration=90.0,
             turn_started_at=100.0,
         )
 
@@ -90,8 +90,109 @@ def test_session_watcher_completed_alert():
 
         assert bot.send_message.called
         call_kwargs = bot.send_message.call_args[1]
-        assert "Task Finished" in call_kwargs["text"]
+        # Completions now arrive in a single coalesced digest, not a per-event
+        # "Task Finished" push.
+        assert "Live Feed" in call_kwargs["text"]
         assert "Aegis-alpaca-hackathon" in call_kwargs["text"]
+
+    asyncio.run(_run())
+
+
+def test_session_watcher_short_turn_not_reported():
+    """A turn under the duration bar must not produce any message (#2)."""
+    import asyncio
+
+    async def _run():
+        bot = AsyncMock()
+        watcher = SessionWatcher(bot=bot, target_chat_id=12345)
+
+        quick = status_store.Session(
+            session_id="test_sess_short",
+            project="Widget",
+            cwd="C:/test",
+            task="Quick read",
+            status="idle",
+            display_status="idle",
+            started_at=100.0,
+            updated_at=110.0,
+            turn_duration=8.0,
+            turn_started_at=100.0,
+        )
+
+        with patch("status_store.get_sessions", return_value=[quick]), \
+             patch("companion.health.sensor.health_manager.update", return_value=[]):
+            await watcher.poll_once()
+
+        assert not bot.send_message.called
+
+    asyncio.run(_run())
+
+
+def test_session_watcher_opencode_completion_filtered():
+    """OpenCode rows never push completion/token spam (#3)."""
+    import asyncio
+
+    async def _run():
+        bot = AsyncMock()
+        watcher = SessionWatcher(bot=bot, target_chat_id=12345)
+
+        oc = status_store.Session(
+            session_id="oc_sess_1",
+            project="OpenCode",
+            cwd="C:/dev",
+            task="Some background session",
+            status="idle",
+            display_status="idle",
+            started_at=100.0,
+            updated_at=140.0,
+            turn_duration=300.0,
+            turn_started_at=100.0,
+            context_window=200_000,
+            tool="opencode",
+        )
+
+        with patch("status_store.get_sessions", return_value=[oc]), \
+             patch("companion.health.sensor.health_manager.update", return_value=[]):
+            await watcher.poll_once()
+
+        assert not bot.send_message.called
+
+    asyncio.run(_run())
+
+
+def test_session_watcher_digest_coalesces_multiple_events():
+    """Several events in one cycle become one message, not a burst (#1)."""
+    import asyncio
+
+    async def _run():
+        bot = AsyncMock()
+        watcher = SessionWatcher(bot=bot, target_chat_id=12345)
+
+        sessions = [
+            status_store.Session(
+                session_id=f"s{i}",
+                project=f"Proj{i}",
+                cwd="C:/test",
+                task=f"Task {i}",
+                status="done",
+                display_status="done",
+                started_at=100.0,
+                updated_at=200.0 + i,
+                turn_duration=120.0,
+                turn_started_at=100.0 + i,
+            )
+            for i in range(3)
+        ]
+
+        with patch("status_store.get_sessions", return_value=sessions), \
+             patch("companion.health.sensor.health_manager.update", return_value=["Posture check"]):
+            await watcher.poll_once()
+
+        # Three completions + one health alert => a single digest message.
+        assert bot.send_message.call_count == 1
+        text = bot.send_message.call_args[1]["text"]
+        assert "Proj0" in text and "Proj2" in text
+        assert "Posture check" in text
 
     asyncio.run(_run())
 
@@ -123,6 +224,8 @@ def _update(user_id, chat_type="private", args=None, data=None):
     update.effective_chat.type = chat_type
     update.effective_chat.id = user_id
     update.message.reply_text = AsyncMock()
+    update.message.reply_photo = AsyncMock()
+    update.message.reply_to_message = None
     update.message.text = "hello"
     update.callback_query = None
     if data is not None:
@@ -191,7 +294,7 @@ def test_ensure_code_does_not_rotate_valid_code(unpaired):
 @pytest.mark.parametrize("handler", [
     bot.status_command, bot.projects_command, bot.fistbump_command,
     bot.stretch_command, bot.health_command, bot.water_command,
-    bot.handle_chat_message,
+    bot.ss_command, bot.handle_chat_message,
 ])
 def test_every_handler_refuses_unauthorized(unpaired, handler):
     config.save_config(allowed_user_id=1000)
@@ -217,6 +320,7 @@ def _pending_session(tmp_path, monkeypatch):
     (status_dir / "agy.json").write_text(json.dumps({
         "sessionId": "agy-1", "tool": "antigravity", "status": "permission",
         "project": "p", "alertChoices": ["allow", "deny"], "permRequestId": "9999999999999999",
+        "alertFull": "Tool: run_command — ls",
         "updatedAt": time.time(),
     }), encoding="utf-8")
     session = status_store.get_sessions()[0]
@@ -312,7 +416,166 @@ def test_callback_cannot_trigger_typing(unpaired, monkeypatch, action):
 def test_pairing_code_never_logged(unpaired, caplog):
     import logging
 
-    with caplog.at_level(logging.DEBUG, logger="baymax.telegram"):
+    with caplog.at_level(logging.DEBUG, logger="rafiq.telegram"):
         code = pairing.issue_code()
     assert code not in caplog.text
     assert str(pairing.PAIRING_FILE) in caplog.text
+
+
+def test_ollama_latency_defaults():
+    from companion.brain import llm
+
+    assert "localhost" not in llm.OLLAMA_BASE_URL
+    assert llm.DEFAULT_KEEP_ALIVE == "15m"
+    assert llm.DEFAULT_CODE_MODEL == llm.DEFAULT_CHAT_MODEL
+
+
+def test_telegram_app_enables_concurrent_updates(unpaired):
+    app = bot.create_telegram_app("123456:TEST_TOKEN")
+    assert app.concurrent_updates > 1
+
+
+def test_handle_chat_message_sends_typing_and_reply(unpaired):
+    bot._CHAT_HISTORIES.clear()
+    config.save_config(allowed_user_id=1000)
+    update, context = _update(1000)
+    update.message.text = "hey rafiq"
+
+    with patch.object(bot.rafiq_graph, "invoke", return_value={"response": "Hey! Ready to help."}):
+        asyncio.run(bot.handle_chat_message(update, context))
+
+    context.bot.send_chat_action.assert_called()
+    update.message.reply_text.assert_called_once_with("Hey! Ready to help.")
+    assert len(bot._CHAT_HISTORIES[1000]) == 2
+
+
+def test_excalidraw_diagram_screenshot_flow(unpaired, tmp_path):
+    from companion.brain import excalidraw_render, knowledge
+
+    bot._CHAT_HISTORIES.clear()
+    config.save_config(allowed_user_id=1000)
+
+    storage = tmp_path / "excalidraw-storage.json"
+    storage.write_text(
+        json.dumps({
+            "activePageId": "p-swe",
+            "folders": [],
+            "pages": [{
+                "id": "p-swe",
+                "name": "SWE",
+                "elements": [
+                    {
+                        "id": "r1", "type": "rectangle", "x": 100, "y": 100,
+                        "width": 500, "height": 300, "strokeColor": "#1e1e1e",
+                        "backgroundColor": "#ffec99", "isDeleted": False,
+                    },
+                    {
+                        "id": "t1", "type": "text", "x": 120, "y": 120,
+                        "width": 300, "height": 40, "fontSize": 36,
+                        "strokeColor": "#1e1e1e", "text": "Transformer Block 1",
+                        "isDeleted": False,
+                    },
+                    {
+                        "id": "a1", "type": "arrow", "x": 150, "y": 200,
+                        "width": 120, "height": 0, "points": [[0, 0], [120, 0]],
+                        "strokeColor": "#e03131", "endArrowhead": "arrow",
+                        "isDeleted": False,
+                    },
+                    # Unrelated section far away on the same canvas
+                    {
+                        "id": "t2", "type": "text", "x": 20000, "y": 20000,
+                        "width": 200, "height": 40, "fontSize": 24,
+                        "strokeColor": "#1e1e1e", "text": "Unrelated section",
+                        "isDeleted": False,
+                    },
+                ],
+                "files": {},
+            }],
+        }),
+        encoding="utf-8",
+    )
+
+    with patch.object(knowledge, "get_excalidraw_storage_path", return_value=storage):
+        # 1. Natural-language diagram request sends PNG photo directly
+        update, context = _update(1000)
+        update.message.text = "Can you send me the transformer diagram in the swe page"
+        with patch.object(bot.rafiq_graph, "invoke") as mock_llm:
+            asyncio.run(bot.handle_chat_message(update, context))
+        mock_llm.assert_not_called()
+        update.message.reply_photo.assert_called_once()
+        photo_kwargs = update.message.reply_photo.call_args[1]
+        assert photo_kwargs["photo"].getvalue()[:8] == b"\x89PNG\r\n\x1a\n"
+        assert "SWE" in photo_kwargs["caption"]
+        assert "Transformer Block 1" in photo_kwargs["caption"]
+
+        # 2. Quoted-reply follow-up ("Send the diagram") works even with empty history
+        bot._CHAT_HISTORIES.clear()
+        update2, context2 = _update(1000)
+        update2.message.text = "Send the diagram"
+        replied = MagicMock()
+        replied.text = "In your Excalidraw 'SWE' notebook, the Transformer Block 1 diagram is available."
+        update2.message.reply_to_message = replied
+        asyncio.run(bot.handle_chat_message(update2, context2))
+        update2.message.reply_photo.assert_called_once()
+
+        # 3. Explicit /ss command works too
+        update3, context3 = _update(1000, args=["SWE", "transformer"])
+        asyncio.run(bot.ss_command(update3, context3))
+        update3.message.reply_photo.assert_called_once()
+
+        # 4. Spatial clustering isolates only the 3 Transformer elements, not the one at x=20000
+        res = excalidraw_render.render_excalidraw_screenshot("transformer in swe")
+        assert res["ok"] is True
+        assert res["element_count"] == 3
+
+
+def test_todo_command_adds_task(tmp_path):
+    import asyncio
+    from companion.brain import memory
+    from companion.todo import TodoManager
+    from companion.telegram_bridge import bot as bot_module
+
+    db = tmp_path / "t.db"
+    memory.init_db(db_path=db)
+    manager = TodoManager(db_path=db, notes_dir=tmp_path / "notes")
+
+    update = MagicMock()
+    update.effective_user.id = 12345
+    update.effective_chat.type = "private"
+    update.message.reply_text = AsyncMock()
+    context = MagicMock()
+    context.args = ["Ship", "the", "PR"]
+
+    with patch.object(bot_module, "is_authorized", return_value=True), \
+         patch("companion.todo.get_todo_manager", return_value=manager):
+        asyncio.run(bot_module.todo_command(update, context))
+
+    assert manager.list_todos()[0]["title"] == "Ship the PR"
+    assert "Added to your list" in update.message.reply_text.call_args[0][0]
+
+
+def test_todo_command_lists_open(tmp_path):
+    import asyncio
+    from companion.brain import memory
+    from companion.todo import TodoManager
+    from companion.telegram_bridge import bot as bot_module
+
+    db = tmp_path / "t.db"
+    memory.init_db(db_path=db)
+    manager = TodoManager(db_path=db, notes_dir=tmp_path / "notes")
+    manager.add("Existing task", project="HireHoo")
+
+    update = MagicMock()
+    update.effective_user.id = 12345
+    update.effective_chat.type = "private"
+    update.message.reply_text = AsyncMock()
+    context = MagicMock()
+    context.args = []
+
+    with patch.object(bot_module, "is_authorized", return_value=True), \
+         patch("companion.todo.get_todo_manager", return_value=manager):
+        asyncio.run(bot_module.todo_command(update, context))
+
+    body = update.message.reply_text.call_args[0][0]
+    assert "Existing task" in body
+    assert "HireHoo" in body

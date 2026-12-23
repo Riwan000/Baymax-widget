@@ -7,24 +7,25 @@ import winsound
 
 from PySide6.QtCore import QLockFile, QProcess, Qt, QTimer
 from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPixmap
-from PySide6.QtNetwork import QLocalServer
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
 import status_store
 from logging_setup import RepeatFailureLogger, configure_logging
 from ui.avatar_window import AvatarWindow
-from ui.game_window import GameWindow, SINGLE_INSTANCE_SERVER_NAME
+from ui.hydration_notification import HydrationNotification
+from ui.icons import make_icon
 from ui.main_window import MainWindow
 from ui.permission_popup import PermissionPopup
+from ui.todo_window import TodoWindow
 
 
-logger = logging.getLogger("baymax.app")
+logger = logging.getLogger("rafiq.app")
 POLL_INTERVAL_MS = 2000
 LOCK_PATH = status_store.STATUS_DIR / "_widget.lock"
 FOCUS_SCRIPT_PATH = Path(__file__).resolve().parent / "focus_session.ps1"
 
 
-TRAY_COLOR_OK = "#22c55e"
+TRAY_COLOR_OK = "#00a86b"
 TRAY_COLOR_PERMISSION = "#ef4444"
 
 
@@ -51,9 +52,25 @@ def quit_if_idle(app):
 
 
 def main():
+    from companion.dashboard.icon import (
+        COMPANION_APP_ID,
+        ensure_windows_shortcuts,
+        make_rafiq_icon,
+        set_process_app_id,
+    )
+
+    set_process_app_id(COMPANION_APP_ID)
+
     configure_logging()
     app = QApplication(sys.argv)
+    app.setApplicationName("Workspace Monitor")
     app.setQuitOnLastWindowClosed(False)
+
+    try:
+        app.setWindowIcon(make_rafiq_icon())
+        ensure_windows_shortcuts()
+    except Exception:
+        logger.exception("Failed to set app icon")
 
     # One widget at a time: a second launch (e.g. from a startup shortcut
     # while one is already running) would silently show two overlapping
@@ -87,25 +104,46 @@ def main():
 
         if bot_token:
             def _run_telegram():
-                tg_logger = logging.getLogger("baymax.telegram")
+                tg_logger = logging.getLogger("rafiq.telegram")
 
                 async def _telegram_main():
+                    from telegram.error import NetworkError
+
+                    delay = 5
+                    while True:
+                        try:
+                            tg_logger.info("Starting Telegram Bot initialization...")
+                            t_app = create_telegram_app(bot_token)
+                            await t_app.initialize()
+                            await t_app.start()
+                            await t_app.updater.start_polling()
+
+                            bot_info = await t_app.bot.get_me()
+                            tg_logger.info("Connected to Telegram as @%s", bot_info.username)
+                            break
+                        except (NetworkError, OSError) as exc:
+                            tg_logger.warning(
+                                "Telegram startup waiting for network (%s); retrying in %ds",
+                                exc, delay,
+                            )
+                            try:
+                                await t_app.stop()
+                                await t_app.shutdown()
+                            except Exception:
+                                pass
+                            await asyncio.sleep(delay)
+                            delay = min(30, delay * 2)
+                        except Exception:
+                            tg_logger.exception("Telegram bridge stopped")
+                            return
+
                     try:
-                        tg_logger.info("Starting Telegram Bot initialization...")
-                        t_app = create_telegram_app(bot_token)
-                        await t_app.initialize()
-                        await t_app.start()
-                        await t_app.updater.start_polling()
-
-                        bot_info = await t_app.bot.get_me()
-                        tg_logger.info("Connected to Telegram as @%s", bot_info.username)
-
                         # Re-read config instead of trusting the startup snapshot:
                         # pairing (/start <code>) binds a user while we're running,
                         # and a loop that only slept would never start alerts.
                         target_id = allowed_id
                         if not target_id:
-                            # The code itself never goes to baymax.log (logs get
+                            # The code itself never goes to rafiq.log (logs get
                             # pasted into bug reports); only where to find it.
                             pairing.ensure_code()
                             tg_logger.warning(
@@ -126,7 +164,7 @@ def main():
                 asyncio.set_event_loop(t_loop)
                 t_loop.run_until_complete(_telegram_main())
 
-            th = threading.Thread(target=_run_telegram, daemon=True, name="BaymaxTelegramThread")
+            th = threading.Thread(target=_run_telegram, daemon=True, name="RafiqTelegramThread")
             th.start()
     except Exception:
         logger.exception("Telegram bridge startup failed; bridge disabled")
@@ -134,9 +172,18 @@ def main():
     # Launch background Mission Control Web API server
     try:
         from companion.dashboard.server import start_in_thread
-        start_in_thread(log=logging.getLogger("baymax.dashboard").info)
+        start_in_thread(log=logging.getLogger("rafiq.dashboard").info)
     except Exception:
         logger.exception("Dashboard startup failed; Mission Control disabled")
+
+    # Summarize finished Claude Code / Antigravity sessions into Rafiq's brain
+    # (local Ollama only). Isolated like the threads above: whatever it hits,
+    # the widget keeps running.
+    try:
+        from companion import session_learner
+        session_learner.start_in_thread()
+    except Exception:
+        logger.exception("Session learner startup failed; session summaries disabled")
 
     # Proactive attention loop: the one component that speaks unprompted.
     # Off unless config.json enables it. It runs on its own thread, so it hands
@@ -173,29 +220,48 @@ def main():
     window.set_anchor_avatar(avatar)
     avatar.show()
 
-    game_window = GameWindow()
+    # To-do list: opt-in, and only built when enabled so a disabled config
+    # costs nothing and adds no tray clutter.
+    todo_enabled = False
+    todo_hotkey = None
+    try:
+        from companion.todo import get_todo_config
+        todo_cfg = get_todo_config()
+        todo_enabled = todo_cfg["enabled"]
+    except Exception:
+        todo_cfg = {}
+        logger.exception("Reading todo config failed; to-do disabled")
+    todo_window = TodoWindow() if todo_enabled else None
 
-    # Single-instance IPC server for Desktop shortcut
-    ipc_server = QLocalServer()
-    ipc_server.removeServer(SINGLE_INSTANCE_SERVER_NAME)
-    ipc_server.listen(SINGLE_INSTANCE_SERVER_NAME)
+    # Skydive desktop co-pilot: lazy-created on first toggle/hotkey so startup stays fast.
+    skydive_state = {"enabled": True, "hotkey_spec": "ctrl+alt+k", "bar": None, "hotkey": None}
+    try:
+        from companion.skydive.vision_llm import load_skydive_config
+        sd_cfg = load_skydive_config()
+        skydive_state["enabled"] = sd_cfg["enabled"]
+        skydive_state["hotkey_spec"] = sd_cfg["hotkey"]
+    except Exception:
+        logger.exception("Reading skydive config failed; using defaults")
 
-    def handle_ipc_connection():
-        client_sock = ipc_server.nextPendingConnection()
-        if client_sock:
-            client_sock.waitForReadyRead(100)
-            game_window.showNormal()
-            game_window.raise_()
-            game_window.activateWindow()
-            client_sock.disconnectFromServer()
+    def toggle_skydive():
+        try:
+            bar = skydive_state["bar"]
+            if bar is None:
+                from ui.skydive_bar import SkydiveBar
+                bar = SkydiveBar()
+                bar.avatar_sync_requested.connect(avatar.set_skydive_status)
+                skydive_state["bar"] = bar
+            bar.toggle_bar()
+        except Exception:
+            logger.exception("Toggling Skydive co-pilot failed")
 
-    ipc_server.newConnection.connect(handle_ipc_connection)
+    window.skydive_requested.connect(toggle_skydive)
 
     icon_ok = make_tray_icon(TRAY_COLOR_OK)
     icon_permission = make_tray_icon(TRAY_COLOR_PERMISSION)
 
     tray = QSystemTrayIcon(icon_ok, app)
-    tray.setToolTip("Baymax Developer Companion — Online 🟢")
+    tray.setToolTip("Workspace Monitor — Active")
 
     # Mirror the permission state in the tray so it's visible even while
     # the window itself is hidden. Only touch the icon on actual changes -
@@ -208,7 +274,7 @@ def main():
         tray_state["permission"] = needs_permission
         tray.setIcon(icon_permission if needs_permission else icon_ok)
         tray.setToolTip(
-            "Claude Sessions — needs permission" if needs_permission else "Claude Sessions"
+            "AI Sessions — approval required" if needs_permission else "AI Sessions"
         )
 
     window.permission_state_changed.connect(sync_tray_icon)
@@ -228,20 +294,11 @@ def main():
 
         tool_label = session.tool.capitalize() if session.tool else "AI"
         tray.showMessage(
-            f"Task Finished — {session.project}",
+            f"Session Completed — {session.project}",
             f"Completed in {duration_text} ({tool_label})\n{task_preview}",
             QSystemTrayIcon.Information,
             7000,
         )
-        try:
-            from companion.game.engine import get_game_engine
-            game = get_game_engine()
-            game.advance_quest("quest_ai", 1)
-            game.add_xp(20, f"AI task completed: {session.project}")
-            game.unlock_achievement("first_blood")
-            game.adjust_energy(-2, "Agent turn")
-        except Exception:
-            logger.exception("Game engine update failed on task completion")
 
     window.task_completed.connect(show_task_completed)
 
@@ -256,11 +313,6 @@ def main():
             QSystemTrayIcon.Warning,
             10000,
         )
-        try:
-            from companion.game.engine import get_game_engine
-            get_game_engine().unlock_achievement("token_titan")
-        except Exception:
-            logger.exception("Game engine update failed on token warning")
 
     window.token_warning.connect(show_token_warning)
 
@@ -325,8 +377,43 @@ def main():
 
     avatar.permission_clicked.connect(on_permission_clicked)
 
+    # --- Hydration bottom-corner notification ---
+    def _log_water_from_notification():
+        from companion.focus_timer import get_focus_timer
+        get_focus_timer().log_water(1)
+
+    def _snooze_from_notification(minutes):
+        from companion.focus_timer import get_focus_timer
+        get_focus_timer().snooze_water_reminder(minutes)
+
+    hydration_toast = HydrationNotification(
+        on_log_water=_log_water_from_notification,
+        on_snooze=_snooze_from_notification,
+    )
+
+    try:
+        from companion.focus_timer import get_focus_timer
+
+        def _on_hydration_reminder(water_count, reminder_due):
+            if reminder_due:
+                hydration_toast.show_reminder(water_count=water_count)
+            else:
+                hydration_toast.hide()
+
+        get_focus_timer().hydration_updated.connect(_on_hydration_reminder)
+    except Exception:
+        logger.exception("Hydration notification wiring failed")
+
 
     menu = QMenu()
+    menu.setStyleSheet(
+        "QMenu { background-color: #061a14; color: #d1fae5; border: 1px solid rgba(0, 168, 107, 70); "
+        "border-radius: 6px; padding: 4px; } "
+        "QMenu::item { padding: 6px 14px; border-radius: 4px; } "
+        "QMenu::item:selected { background-color: rgba(0, 168, 107, 45); color: #ffffff; } "
+        "QMenu::item:disabled { color: #2c6b55; } "
+        "QMenu::separator { height: 1px; background: rgba(0, 168, 107, 35); margin: 4px 6px; }"
+    )
 
     toggle_action = QAction("Show")
 
@@ -348,15 +435,6 @@ def main():
     toggle_action.triggered.connect(toggle_visibility)
     menu.addAction(toggle_action)
 
-    def open_game_companion():
-        game_window.showNormal()
-        game_window.raise_()
-        game_window.activateWindow()
-
-    game_action = QAction("Open Baymax Dashboard 🎮")
-    game_action.triggered.connect(open_game_companion)
-    menu.addAction(game_action)
-
     def open_mission_control():
         dash_script = Path(__file__).resolve().parent / "companion" / "dashboard" / "app_window.py"
         pythonw_cand = Path(__file__).resolve().parent / ".venv" / "Scripts" / "pythonw.exe"
@@ -364,9 +442,14 @@ def main():
             pythonw_cand = Path(sys.executable)
         QProcess.startDetached(str(pythonw_cand), [str(dash_script)])
 
-    dashboard_action = QAction("Open Mission Control 🚀")
+    dashboard_action = QAction(make_icon("console"), "Open Workspace Console")
     dashboard_action.triggered.connect(open_mission_control)
     menu.addAction(dashboard_action)
+
+    if skydive_state["enabled"]:
+        skydive_action = QAction(make_icon("assistant"), "Screen Assistant")
+        skydive_action.triggered.connect(toggle_skydive)
+        menu.addAction(skydive_action)
 
     avatar_action = QAction("Avatar Mode")
     avatar_action.setCheckable(True)
@@ -391,7 +474,7 @@ def main():
     avatar_action.toggled.connect(on_avatar_mode_toggled)
     menu.addAction(avatar_action)
 
-    clear_action = QAction("Clear finished")
+    clear_action = QAction("Clear Finished")
     clear_action.triggered.connect(lambda: (status_store.clear_finished(), window.refresh()))
     menu.addAction(clear_action)
 
@@ -401,23 +484,61 @@ def main():
         try:
             from companion.health.sensor import health_manager
             card = health_manager.format_summary_card()
-            tray.showMessage("Baymax Health Vitals", card, QSystemTrayIcon.Information, 8000)
+            tray.showMessage("Ergonomics Summary", card, QSystemTrayIcon.Information, 8000)
         except Exception:
             logger.exception("Health vitals card failed")
 
-    vitals_action = QAction("Health Vitals 🏥")
+    vitals_action = QAction(make_icon("vitals"), "Ergonomics & Vitals")
     vitals_action.triggered.connect(show_vitals)
     menu.addAction(vitals_action)
 
+    def show_system_vitals():
+        try:
+            from companion.system_monitor import get_system_monitor
+            card = get_system_monitor().format_system_card()
+            tray.showMessage("System & GPU Telemetry", card, QSystemTrayIcon.Information, 10000)
+        except Exception:
+            logger.exception("System vitals card failed")
+
+    sys_vitals_action = QAction(make_icon("system"), "System & GPU Telemetry")
+    sys_vitals_action.triggered.connect(show_system_vitals)
+    menu.addAction(sys_vitals_action)
+
+    def show_wifi_vitals():
+        try:
+            from companion.system_monitor import get_system_monitor
+            mon = get_system_monitor()
+            card = mon.format_wifi_card(run_bandwidth_test=False)
+            tray.showMessage("Network Diagnostics", card + "\n(Running bandwidth test in background...)", QSystemTrayIcon.Information, 7000)
+            mon.run_speed_test_async()
+        except Exception:
+            logger.exception("Wi-Fi vitals card failed")
+
+    wifi_vitals_action = QAction(make_icon("wifi"), "Network & Bandwidth Test")
+    wifi_vitals_action.triggered.connect(show_wifi_vitals)
+    menu.addAction(wifi_vitals_action)
+
+    def show_electricity_vitals():
+        try:
+            from companion.system_monitor import get_system_monitor
+            card = get_system_monitor().format_electricity_card()
+            tray.showMessage("Power & Battery Telemetry", card, QSystemTrayIcon.Information, 10000)
+        except Exception:
+            logger.exception("Electricity vitals card failed")
+
+    elec_vitals_action = QAction(make_icon("power"), "Power & Battery Telemetry")
+    elec_vitals_action.triggered.connect(show_electricity_vitals)
+    menu.addAction(elec_vitals_action)
+
     def log_water_tray():
         try:
-            from companion.health.sensor import health_manager
-            health_manager.ergonomics.log_water(1)
-            tray.showMessage("Baymax", "Glass of water logged! Keep hydrating. 💧", QSystemTrayIcon.Information, 3000)
+            from companion.focus_timer import get_focus_timer
+            get_focus_timer().log_water(1)
+            tray.showMessage("Workspace Monitor", "Hydration intake recorded.", QSystemTrayIcon.Information, 3000)
         except Exception:
             logger.exception("Logging water failed")
 
-    water_action = QAction("Log Water 💧")
+    water_action = QAction(make_icon("water"), "Log Hydration")
     water_action.triggered.connect(log_water_tray)
     menu.addAction(water_action)
 
@@ -428,14 +549,49 @@ def main():
         except Exception:
             logger.warning("Could not open OpenRouter portal", exc_info=True)
 
-    openrouter_action = QAction("OpenRouter Credits: ... 🪙")
+    openrouter_action = QAction(make_icon("credits"), "OpenRouter Credits: ...")
     openrouter_action.triggered.connect(open_openrouter_portal)
     menu.addAction(openrouter_action)
 
+    def open_aicredits_portal():
+        import os
+        try:
+            os.startfile("https://aicredits.in/dashboard")
+        except Exception:
+            logger.warning("Could not open AICredits dashboard", exc_info=True)
+
+    aicredits_action = QAction(make_icon("credits"), "AICredits: ... ₹")
+    aicredits_action.triggered.connect(open_aicredits_portal)
+    menu.addAction(aicredits_action)
+
     # Informational only (disabled): plan usage has no page worth opening.
-    quota_action = QAction("Claude Plan: ...")
+    quota_action = QAction(make_icon("quota"), "Claude Plan: ...")
     quota_action.setEnabled(False)
     menu.addAction(quota_action)
+
+    antigravity_quota_action = QAction(make_icon("quota"), "Antigravity Plan: ...")
+    antigravity_quota_action.setEnabled(False)
+    antigravity_quota_action.setVisible(False)
+    menu.addAction(antigravity_quota_action)
+
+    if todo_enabled and todo_window is not None:
+        menu.addSeparator()
+
+        def show_todo_list():
+            todo_window.show_and_raise()
+
+        todo_action = QAction(make_icon("list"), "Task List")
+        todo_action.triggered.connect(show_todo_list)
+        menu.addAction(todo_action)
+
+        def add_todo_from_tray():
+            # Capture with the panel open so the new item is visible immediately.
+            todo_window.show_and_raise()
+            todo_window.prompt_add()
+
+        add_todo_action = QAction(make_icon("plus"), "Add Task")
+        add_todo_action.triggered.connect(add_todo_from_tray)
+        menu.addAction(add_todo_action)
 
     menu.addSeparator()
 
@@ -449,6 +605,21 @@ def main():
     )
     tray.show()
 
+    if todo_enabled and todo_window is not None:
+        # Global quick capture: add a task without bringing up any window.
+        from ui.hotkey import install_hotkey
+        todo_hotkey = install_hotkey(
+            app, todo_cfg.get("quick_capture_hotkey", ""), todo_window.prompt_add
+        )
+
+    if skydive_state["enabled"] and skydive_state["hotkey_spec"]:
+        from ui.hotkey import install_hotkey
+        for cand in (skydive_state["hotkey_spec"], "ctrl+alt+k", "ctrl+alt+s"):
+            hk = install_hotkey(app, cand, toggle_skydive)
+            if hk is not None:
+                skydive_state["hotkey"] = hk
+                break
+
     def sync_hide_state():
         toggle_action.setText("Show" if not window.isVisible() else "Hide")
         if not window.isVisible():
@@ -457,7 +628,7 @@ def main():
 
     window.hidden_to_tray.connect(sync_hide_state)
 
-    poll_failures = RepeatFailureLogger(logging.getLogger("baymax.poll"))
+    poll_failures = RepeatFailureLogger(logging.getLogger("rafiq.poll"))
 
     def show_proactive_suggestion(suggestion):
         # Present on the tray exactly like a health alert, so a suggestion is
@@ -468,7 +639,7 @@ def main():
         if suggestion.action:
             body = f"{body}\n\n→ {suggestion.action[0]}"
         tray.showMessage(
-            f"Baymax — {suggestion.title}",
+            f"Workspace Monitor — {suggestion.title}",
             body,
             QSystemTrayIcon.Information,
             12000,
@@ -476,20 +647,76 @@ def main():
         logger.info("Proactive suggestion fired: rule=%s project=%s",
                     suggestion.rule, suggestion.project or "-")
 
+    # session_id -> todo id that was linked to it, so a to-do can be completed
+    # when that session ends. Kept across polls (the dict outlives on_poll).
+    linked_sessions = {}
+
+    def link_todos_to_sessions(sessions):
+        """Annotates sessions with a matching open to-do by project and completes
+        the to-do when the session that carried it finishes.
+
+        Read-only against the session list: it only sets a transient attribute
+        for the tooltip, so a failure here cannot break session rendering."""
+        if todo_window is None:
+            return
+        try:
+            from companion.todo import get_todo_manager
+            manager = get_todo_manager()
+            open_by_project = {}
+            for item in manager.list_todos():
+                if item["project"]:
+                    open_by_project.setdefault(item["project"].lower(), item)
+
+            live_ids = set()
+            for session in sessions:
+                live_ids.add(session.session_id)
+                match = open_by_project.get((session.project or "").lower())
+                if match:
+                    session.linked_todo = match["title"]
+                    # Remember the pairing so its completion can be attributed.
+                    linked_sessions[session.session_id] = match["id"]
+
+            # A linked session that is no longer live means its work ended;
+            # close the to-do it was carrying. Guarded so a project with two
+            # sessions only completes once.
+            for session_id in list(linked_sessions.keys()):
+                if session_id not in live_ids:
+                    todo_id = linked_sessions.pop(session_id)
+                    manager.complete(todo_id)
+        except Exception:
+            logger.exception("Session/todo linking failed")
+
     def on_poll():
-        window.refresh()
-        sessions = status_store.get_sessions()
+        sessions = window.refresh()
+        link_todos_to_sessions(sessions)
         if avatar_action.isChecked():
             avatar.set_sessions(sessions)
         else:
             quit_if_idle(app)
+
+        # Surface at most one proactive suggestion per poll. Drained here, on
+        # the GUI thread, because that is where the tray lives.
+        try:
+            while True:
+                suggestion = proactive_queue.get_nowait()
+                show_proactive_suggestion(suggestion)
+        except _queue.Empty:
+            pass
+        except Exception as exc:
+            poll_failures.failure("proactive poll", exc)
 
         # Poll developer health sensors
         try:
             from companion.health.sensor import health_manager
             health_alerts = health_manager.update()
             for alert in health_alerts:
-                tray.showMessage("Baymax Health Alert", alert, QSystemTrayIcon.Warning, 9000)
+                if "Hydration Check" in alert:
+                    hydration_toast.show_reminder(
+                        water_count=health_manager.ergonomics.water_count,
+                        message="Scheduled hydration interval reached.",
+                    )
+                else:
+                    tray.showMessage("Ergonomics Alert", alert, QSystemTrayIcon.Warning, 9000)
             poll_failures.success("health poll")
         except Exception as exc:
             poll_failures.failure("health poll", exc)
@@ -499,22 +726,34 @@ def main():
             import openrouter_credits
             cr = openrouter_credits.get_credits()
             if cr.get("status") == "ok":
-                openrouter_action.setText(f"OpenRouter: {cr.get('formatted')} 🪙")
+                openrouter_action.setText(f"OpenRouter: {cr.get('formatted')}")
             elif cr.get("status") == "no_key":
-                openrouter_action.setText("OpenRouter: No Key 🪙")
+                openrouter_action.setText("OpenRouter: No Key")
             poll_failures.success("OpenRouter poll")
         except Exception as exc:
             poll_failures.failure("OpenRouter poll", exc)
+
+        # Update AICredits balance in tray menu
+        try:
+            import aicredits_credits
+            ac = aicredits_credits.get_credits()
+            if ac.get("status") in ("ok", "partial"):
+                aicredits_action.setText(f"AICredits: {ac.get('formatted')}")
+            elif ac.get("status") == "no_key":
+                aicredits_action.setText("AICredits: No Key")
+            poll_failures.success("AICredits poll")
+        except Exception as exc:
+            poll_failures.failure("AICredits poll", exc)
 
         # Update Claude plan quota in tray menu (hidden when not on a subscription login)
         try:
             import claude_quota
             quota = claude_quota.get_quota()
             if quota.get("status") in ("ok", "error") and quota.get("limits"):
-                quota_action.setText(f"Claude Plan: {quota.get('formatted')} ⏱")
+                quota_action.setText(f"Claude Plan: {quota.get('formatted')}")
                 quota_action.setVisible(True)
             elif quota.get("status") == "unauthorized":
-                quota_action.setText("Claude Plan: re-login needed ⏱")
+                quota_action.setText("Claude Plan: re-login required")
                 quota_action.setVisible(True)
             else:
                 quota_action.setVisible(False)
@@ -522,12 +761,34 @@ def main():
         except Exception as exc:
             poll_failures.failure("Claude quota poll", exc)
 
+        # Update Antigravity plan quota in tray menu (hidden while Antigravity isn't running)
+        try:
+            import antigravity_quota
+            ag_quota = antigravity_quota.get_quota()
+            ag_status = ag_quota.get("status")
+            if ag_status in ("ok", "error") and ag_quota.get("models"):
+                antigravity_quota_action.setText(f"Antigravity Plan: {ag_quota.get('formatted')}")
+                antigravity_quota_action.setVisible(True)
+            elif ag_status == "unauthorized":
+                antigravity_quota_action.setText("Antigravity Plan: re-auth required")
+                antigravity_quota_action.setVisible(True)
+            else:
+                antigravity_quota_action.setVisible(False)
+            poll_failures.success("Antigravity quota poll")
+        except Exception as exc:
+            poll_failures.failure("Antigravity quota poll", exc)
+
     # Initial sync
     on_poll()
 
     timer = QTimer()
     timer.timeout.connect(on_poll)
     timer.start(POLL_INTERVAL_MS)
+
+    if todo_hotkey is not None:
+        app.aboutToQuit.connect(todo_hotkey.unregister)
+    if skydive_state["hotkey"] is not None:
+        app.aboutToQuit.connect(skydive_state["hotkey"].unregister)
 
     sys.exit(app.exec())
 

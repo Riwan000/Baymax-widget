@@ -6,14 +6,14 @@ from pathlib import Path
 import sys
 
 
-LOG_PATH = Path(__file__).resolve().parent / "companion" / "outputs" / "baymax.log"
+LOG_PATH = Path(__file__).resolve().parent / "companion" / "outputs" / "rafiq.log"
 LOG_MAX_BYTES = 1_000_000
 LOG_BACKUP_COUNT = 3
 LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
 
 # Marker attribute so a second configure_logging() call can recognise the
 # handlers it installed and leave them alone instead of duplicating every line.
-_HANDLER_TAG = "_baymax_handler"
+_HANDLER_TAG = "_rafiq_handler"
 
 
 def configure_logging(log_path=None, level=logging.INFO):
@@ -50,6 +50,11 @@ def configure_logging(log_path=None, level=logging.INFO):
         setattr(handler, _HANDLER_TAG, True)
         root.addHandler(handler)
     root.setLevel(level)
+
+    # Silence per-poll HTTP client and ASGI access logs that otherwise rotate
+    # rafiq.log every few minutes and bury real startup errors.
+    for noisy in ("httpx", "httpcore", "uvicorn.access"):
+        logging.getLogger(noisy).setLevel(logging.WARNING)
 
 
 class RepeatFailureLogger:

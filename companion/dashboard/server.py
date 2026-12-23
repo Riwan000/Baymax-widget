@@ -1,4 +1,4 @@
-"""FastAPI backend for Baymax Mission Control.
+"""FastAPI backend for Rafiq Mission Control.
 
 Runs inside the always-on widget daemon (app.py) on a background thread, so it
 shares the same live health_manager instance as the tray, avatar and Telegram
@@ -9,14 +9,20 @@ hostile page read the responses. LocalOnlyGuard therefore enforces, on every
 request:
   - a Host allow-list (127.0.0.1:<port>, localhost:<port>), which is what
     defeats DNS rebinding (the browser sends the attacker's hostname);
-  - a per-launch random token on every route except / and /api/ping, sent as
-    the X-Baymax-Token header (or ?token= for /api/events only, because
-    EventSource cannot set headers). It reaches the real UI by being injected
-    into index.html, which only a correct-Host request can load;
+  - a per-launch random token on every route except /, /world, /api/ping and
+    the World's static assets, sent as the X-Rafiq-Token header (or ?token=
+    for /api/events only, because EventSource cannot set headers). It reaches
+    the real UI by being injected into the two pages, which only a
+    correct-Host request can load. The assets are exempt because
+    <script type="module"> and import cannot send headers either; they are
+    the same public source files for everyone and never contain the token;
   - for state-changing methods, a present Origin header must be ours.
 
 Endpoints:
     GET  /                              Mission Control UI
+    GET  /world                         Rafiq World page
+    GET  /world/{name}                  the World's own .js / .css / .json files
+    GET  /api/world                     the World model: projects, workers, totals
     GET  /api/ping                      liveness probe (used by the app window)
     GET  /api/snapshot                  sessions + health in one payload
     GET  /api/events                    Server-Sent Events stream of snapshots (1s)
@@ -33,7 +39,9 @@ Endpoints:
 """
 
 import asyncio
+import base64
 import csv
+import hashlib
 import hmac
 from collections import OrderedDict
 from datetime import datetime, timedelta
@@ -50,33 +58,125 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
+from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 import permission_delivery
 import status_store
-from companion.brain import memory
+from companion import personal_os, personal_os_llm, world_sources
+from companion.brain import knowledge, memory
 from companion.dashboard import DEFAULT_PORT
+from companion.dashboard.icon import HEAD_FACE_PATH
 from companion.health.sensor import health_manager
+from companion.system_monitor import get_system_monitor
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
+# Read once at import, not per request. A running server's routes are frozen at
+# startup, so re-reading index.html from disk let a daemon started before a code
+# change serve the *newer* UI: the To-Do tab rendered fine, then every
+# POST /api/todos 404'd because that process had no such route. Pairing the
+# cached HTML with the routes that were registered alongside it removes the
+# whole failure mode - a stale daemon now simply serves its own older page.
+INDEX_HTML = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+WORLD_DIR = STATIC_DIR / "world"
+WORLD_PAGE_NAME = "index.html"
+# Hardcoded because mimetypes reads the Windows registry, where another program
+# can have remapped .js to text/plain; with nosniff the browser would then
+# refuse to run every module.
+WORLD_CONTENT_TYPES = {
+    ".js": "text/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
+}
+
+
+def load_world_files(folder):
+    """Reads the World page and its assets into {name: bytes}.
+
+    Read up front for the same reason as INDEX_HTML. It also means a request
+    only ever picks a key of this dict and never becomes a file path, so there
+    is nothing for a path traversal to reach. A missing folder or unreadable
+    file costs the World, not Mission Control and its approve buttons.
+    """
+    files = {}
+    try:
+        entries = sorted(folder.iterdir())
+    except OSError:
+        return files
+    for entry in entries:
+        if entry.name != WORLD_PAGE_NAME and entry.suffix not in WORLD_CONTENT_TYPES:
+            continue
+        try:
+            files[entry.name] = entry.read_bytes()
+        except OSError:
+            continue
+    return files
+
+
+def compute_source_hash(index_html, world_files):
+    digest = hashlib.sha1(Path(__file__).read_bytes() + index_html.encode("utf-8"))
+    for name, data in sorted(world_files.items()):
+        # The length keeps names and contents from running into each other, so
+        # moving bytes from one file to the next still changes the hash.
+        digest.update(f"\0{name}\0{len(data)}\0".encode("utf-8"))
+        digest.update(data)
+    return digest.hexdigest()[:12]
+
+
+WORLD_FILES = load_world_files(WORLD_DIR)
+# Identifies the exact code this process is running; /api/ping reports it and
+# app_window.py compares it against its own. A Mission Control window opened
+# after an edit therefore notices it is being served by a daemon that predates
+# it, instead of driving a UI full of endpoints that do not exist yet.
+SOURCE_HASH = compute_source_hash(INDEX_HTML, WORLD_FILES)
 SSE_INTERVAL_SECONDS = 1.0
 
-TOKEN_HEADER = "x-baymax-token"
+TOKEN_HEADER = "x-rafiq-token"
 TOKEN_QUERY_PARAM = "token"
-TOKEN_PLACEHOLDER = "__BAYMAX_TOKEN__"
-# Deny by default: everything needs the token except these exact paths. The
-# index has to be reachable to hand the token out; ping lets app_window.py (a
-# separate process with no token) probe liveness and returns nothing private.
-TOKEN_EXEMPT_PATHS = frozenset({"/", "/api/ping"})
+TOKEN_PLACEHOLDER = "__RAFIQ_TOKEN__"
+FACE_PLACEHOLDER = "__RAFIQ_FACE__"
+# Used only when the PNG has not been written yet (a fresh checkout opened
+# before the widget's first launch). Kept identical to the old header art so a
+# missing file degrades to the previous look instead of a broken image.
+FACE_FALLBACK = '<div class="face"><i></i></div>'
+# Deny by default: everything needs the token except these exact paths (and the
+# exact World asset paths, see LocalOnlyGuard). The two pages have to be
+# reachable to hand the token out; ping lets app_window.py (a separate process
+# with no token) probe liveness and returns nothing private.
+TOKEN_EXEMPT_PATHS = frozenset({"/", "/world", "/api/ping"})
 QUERY_TOKEN_PATHS = frozenset({"/api/events"})
 SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+WORLD_METHODS = ("GET", "HEAD")
 INDEX_SECURITY_HEADERS = {
     "Cache-Control": "no-store",
     # The page carries the token and approve buttons: no framing (clickjacking)
     # and no Referer leaking it anywhere.
     "X-Frame-Options": "DENY",
     "Content-Security-Policy": "frame-ancestors 'none'",
+    "Referrer-Policy": "no-referrer",
+}
+WORLD_PAGE_HEADERS = {
+    **INDEX_SECURITY_HEADERS,
+    "X-Content-Type-Options": "nosniff",
+    # The World draws project and session names it did not write. If one ever
+    # reaches the markup unescaped, this keeps it from running a script or
+    # sending the token elsewhere. Only style *attributes* may be inline: the
+    # page positions its labels with them.
+    "Content-Security-Policy": "; ".join((
+        "default-src 'none'",
+        "script-src 'self'",
+        "style-src 'self'",
+        "style-src-attr 'unsafe-inline'",
+        "img-src 'self' blob: data:",
+        "connect-src 'self'",
+        "base-uri 'none'",
+        "form-action 'none'",
+        "frame-ancestors 'none'",
+    )),
+}
+WORLD_ASSET_HEADERS = {
+    "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "no-referrer",
 }
 
@@ -98,6 +198,88 @@ class FactIn(BaseModel):
     fact: str = Field(min_length=1, max_length=500)
 
 
+class TodoIn(BaseModel):
+    title: str = Field(min_length=1, max_length=300)
+    project: str = Field(default="", max_length=120)
+    recurrence: str = Field(default="", max_length=20)
+
+
+class NoteIn(BaseModel):
+    title: str = Field(min_length=1, max_length=120)
+    content: str = Field(min_length=1, max_length=8000)
+    tags: str = Field(default="", max_length=200)
+    target: str = Field(default="brain", max_length=40)
+    excalidraw_page: str = Field(default="General Notes", max_length=120)
+
+
+class PosProjectIn(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    slug: str = Field(default="", max_length=120)
+    state: str = Field(default="incubation", max_length=20)
+    lane: str = Field(default="", max_length=20)
+    project_type: str = Field(default="default", max_length=20)
+    objective: str = Field(default="", max_length=500)
+    current_milestone: str = Field(default="", max_length=300)
+    repo_path: str = Field(default="", max_length=400)
+    parked_until: str = Field(default="", max_length=10)
+    park_reason: str = Field(default="", max_length=300)
+    swap_out_slug: str = Field(default="", max_length=120)
+
+
+class PosProjectStateIn(BaseModel):
+    state: str = Field(min_length=1, max_length=20)
+    parked_until: str = Field(default="", max_length=10)
+    park_reason: str = Field(default="", max_length=300)
+    swap_out_slug: str = Field(default="", max_length=120)
+
+
+class PosIdeaIn(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+    problem: str = Field(default="", max_length=500)
+    estimated_value: int = Field(default=3, ge=1, le=5)
+    suggested_project: str = Field(default="", max_length=120)
+    parked_until: str = Field(default="", max_length=10)
+    park_reason: str = Field(default="", max_length=300)
+    use_ai: bool = Field(default=False)
+
+
+class PosIdeaReviewIn(BaseModel):
+    status: str = Field(min_length=1, max_length=20)
+    parked_until: str = Field(default="", max_length=10)
+    park_reason: str = Field(default="", max_length=300)
+
+
+class PosHandoffIn(BaseModel):
+    project_slug: str = Field(min_length=1, max_length=120)
+    what_i_was_doing: str = Field(default="", max_length=1000)
+    what_changed: str = Field(default="", max_length=1000)
+    current_state: str = Field(default="", max_length=500)
+    blocker: str = Field(default="", max_length=500)
+    next_action: str = Field(default="", max_length=500)
+    relevant_files: str = Field(default="", max_length=500)
+    resume_cost: str = Field(default="low", max_length=10)
+    use_ai: bool = Field(default=False)
+
+
+class PosOutputIn(BaseModel):
+    project_slug: str = Field(min_length=1, max_length=120)
+    activity: str = Field(default="", max_length=300)
+    output: str = Field(default="", max_length=300)
+    outcome: str = Field(default="", max_length=300)
+    impact: str = Field(default="", max_length=300)
+
+
+class PosHandoffDraftIn(BaseModel):
+    project_slug: str = Field(min_length=1, max_length=120)
+    notes: str = Field(default="", max_length=2000)
+
+
+class PosReviewIn(BaseModel):
+    week_start: str = Field(default="", max_length=10)
+    summary_md: str = Field(default="", max_length=4000)
+    decisions_md: str = Field(default="", max_length=2000)
+
+
 # --- Serializers -------------------------------------------------------------
 
 def session_to_dict(s):
@@ -105,12 +287,15 @@ def session_to_dict(s):
         "id": s.session_id,
         "project": s.project,
         "tool": s.tool or "claude",
-        "tool_label": "Google Antigravity" if s.tool == "antigravity" else "Claude Code",
+        "tool_label": status_store.tool_display_name(s.tool),
         "status": s.display_status,
         "task": s.task or s.prompt or "",
         "current_tool": s.current_tool,
         "current_tool_detail": s.current_tool_detail,
         "alert": s.alert_full or s.alert,
+        "alert_cut": permission_delivery.is_request_text_cut(s),
+        "cut_notice": permission_delivery.cut_notice(s) if permission_delivery.is_request_text_cut(s) else "",
+        "asks_in_terminal": permission_delivery.asks_in_terminal(s),
         "prompt_id": permission_delivery.prompt_fingerprint(s) if s.status == "permission" else "",
         # False for a Claude Code prompt no hook is waiting on: the page shows
         # "answer in the terminal" + focus instead of approve/deny.
@@ -144,18 +329,43 @@ def get_snapshot():
         openrouter_data = openrouter_credits.get_credits()
     except Exception:
         openrouter_data = {}
+    try:
+        system_data = get_system_monitor().get_snapshot()
+    except Exception:
+        system_data = {}
     return {
         "time": datetime.now().isoformat(timespec="seconds"),
         "sessions": get_sessions_payload(),
         "vitals": health_manager.get_health_summary(),
         "openrouter": openrouter_data,
+        "system": system_data,
     }
+
+
+_history_cache_lock = threading.Lock()
+_history_cache = {}  # (str(path), days) -> (sig, result)
 
 
 def read_history_daily(days=14, csv_path=None):
     """Aggregates history.csv into per-day prompt counts and agent time."""
     path = Path(csv_path) if csv_path else status_store.HISTORY_CSV_PATH
     today = datetime.now().date()
+    today_iso = today.isoformat()
+
+    stat_sig = None
+    try:
+        st = path.stat()
+        stat_sig = (st.st_mtime_ns, st.st_size, today_iso)
+    except OSError:
+        stat_sig = None
+
+    cache_key = (str(path), days)
+    if stat_sig is not None:
+        with _history_cache_lock:
+            cached = _history_cache.get(cache_key)
+            if cached is not None and cached[0] == stat_sig:
+                return cached[1]
+
     buckets = OrderedDict()
     for i in range(days - 1, -1, -1):
         d = today - timedelta(days=i)
@@ -185,7 +395,11 @@ def read_history_daily(days=14, csv_path=None):
     for b in buckets.values():
         b["minutes"] = round(b["minutes"], 1)
     top = sorted(projects.items(), key=lambda kv: kv[1], reverse=True)[:6]
-    return {"daily": list(buckets.values()), "top_projects": [{"project": p, "prompts": n} for p, n in top]}
+    result = {"daily": list(buckets.values()), "top_projects": [{"project": p, "prompts": n} for p, n in top]}
+    if stat_sig is not None:
+        with _history_cache_lock:
+            _history_cache[cache_key] = (stat_sig, result)
+    return result
 
 
 # --- Request guard -----------------------------------------------------------
@@ -211,6 +425,11 @@ class LocalOnlyGuard:
         self.hosts = allowed_hosts(port)
         self.origins = allowed_origins(port)
         self.token = token.encode("utf-8")
+        # Whole paths, never a "/world/" prefix: a prefix would also exempt
+        # names that do not exist and any route added below it later.
+        self.world_asset_paths = frozenset(
+            f"/world/{name}" for name in WORLD_FILES if name != WORLD_PAGE_NAME
+        )
 
     async def __call__(self, scope, receive, send):
         if scope["type"] == "lifespan":
@@ -248,6 +467,8 @@ class LocalOnlyGuard:
         path = scope.get("path", "")
         if path in TOKEN_EXEMPT_PATHS:
             return None
+        if path in self.world_asset_paths and scope.get("method") in WORLD_METHODS:
+            return None
         supplied = headers.get(TOKEN_HEADER, [""])[0]
         if not supplied and path in QUERY_TOKEN_PATHS:
             query = parse_qs((scope.get("query_string") or b"").decode("latin-1"))
@@ -257,9 +478,34 @@ class LocalOnlyGuard:
         return None
 
 
+def _face_markup():
+    """Inlines the avatar's head as a data URI for the page header.
+
+    Inlined rather than linked because an <img> cannot send the token header,
+    and adding a token-in-query route would widen the one path the token is
+    allowed to travel in a URL (currently /api/events only). The file is read
+    per request - it is a few KB and the page is fetched once per window.
+    """
+    try:
+        data = HEAD_FACE_PATH.read_bytes()
+    except OSError:
+        return FACE_FALLBACK
+    encoded = base64.b64encode(data).decode("ascii")
+    return f'<img class="face" src="data:image/png;base64,{encoded}" alt="">'
+
+
 def render_index(token):
-    html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
-    return html.replace(TOKEN_PLACEHOLDER, token)
+    return INDEX_HTML.replace(TOKEN_PLACEHOLDER, token).replace(
+        FACE_PLACEHOLDER, _face_markup()
+    )
+
+
+def render_world_page(token):
+    """None when there is no page to serve."""
+    page = WORLD_FILES.get(WORLD_PAGE_NAME)
+    if page is None:
+        return None
+    return page.decode("utf-8", errors="replace").replace(TOKEN_PLACEHOLDER, token)
 
 
 # --- App ---------------------------------------------------------------------
@@ -271,7 +517,7 @@ def create_app(port=None, token=None):
     port = port or get_port()
     token = token or secrets.token_urlsafe(32)
     app = FastAPI(
-        title="Baymax Mission Control", docs_url=None, redoc_url=None, openapi_url=None
+        title="Rafiq Mission Control", docs_url=None, redoc_url=None, openapi_url=None
     )
     app.state.port = port
     app.state.token = token
@@ -281,9 +527,31 @@ def create_app(port=None, token=None):
     def index():
         return HTMLResponse(render_index(token), headers=INDEX_SECURITY_HEADERS)
 
+    @app.api_route("/world", methods=list(WORLD_METHODS))
+    def world_page():
+        html = render_world_page(token)
+        if html is None:
+            raise HTTPException(404, "the World page is not installed")
+        return HTMLResponse(html, headers=WORLD_PAGE_HEADERS)
+
+    @app.api_route("/world/{name}", methods=list(WORLD_METHODS))
+    def world_asset(name: str):
+        # The page itself is only served by /world, which fills in the token.
+        if name == WORLD_PAGE_NAME or name not in WORLD_FILES:
+            raise HTTPException(404, "not found")
+        return Response(
+            WORLD_FILES[name],
+            media_type=WORLD_CONTENT_TYPES[Path(name).suffix],
+            headers=WORLD_ASSET_HEADERS,
+        )
+
+    @app.get("/api/world")
+    def world():
+        return world_sources.get_world()
+
     @app.get("/api/ping")
     def ping():
-        return {"ok": True, "service": "baymax-mission-control"}
+        return {"ok": True, "service": "rafiq-mission-control", "source": SOURCE_HASH}
 
     @app.get("/api/snapshot")
     def snapshot():
@@ -334,6 +602,22 @@ def create_app(port=None, token=None):
         except Exception as e:
             return {"status": "error", "error": str(e)}
 
+    @app.get("/api/system")
+    def system_telemetry():
+        return get_system_monitor().get_snapshot()
+
+    @app.post("/api/system/speedtest")
+    def trigger_wifi_speedtest():
+        started = get_system_monitor().run_speed_test_async()
+        return {"ok": True, "started": started}
+
+    @app.get("/api/system/logs")
+    def system_telemetry_logs(limit: int = 60, speed_limit: int = 25):
+        return memory.get_telemetry_logs(
+            limit=max(1, min(limit, 500)),
+            speed_limit=max(1, min(speed_limit, 100)),
+        )
+
     @app.post("/api/sessions/{session_id}/permission")
     async def permission(session_id: str, body: PermissionIn):
         decision = body.decision.lower()
@@ -349,12 +633,15 @@ def create_app(port=None, token=None):
             raise HTTPException(409, "this prompt is no longer pending - refresh and review the new one")
         if not permission_delivery.is_remotely_answerable(session):
             raise HTTPException(409, "this prompt can only be answered in the terminal")
+        if permission_delivery.approves(session, decision) and permission_delivery.is_request_text_cut(session):
+            raise HTTPException(409, permission_delivery.cut_notice(session))
         # deliver() waits up to ~2s for the hook to pick the answer up; keep
         # it off the event loop so the SSE stream and other requests stay live.
         result = await asyncio.to_thread(permission_delivery.deliver, session, decision)
         if not result.ok:
             code = 409 if result.status in (
-                permission_delivery.STATUS_EXPIRED, permission_delivery.STATUS_TERMINAL_ONLY
+                permission_delivery.STATUS_EXPIRED, permission_delivery.STATUS_TERMINAL_ONLY,
+                permission_delivery.STATUS_TEXT_CUT,
             ) else 502
             raise HTTPException(code, f"could not deliver decision: {result.status}: {result.detail}")
         return {"ok": True, "decision": decision}
@@ -381,13 +668,106 @@ def create_app(port=None, token=None):
             if key.startswith("workspace_") and val:
                 label = user_config.format_workspace_label(key)
                 workspaces[label] = [p for p in val.split(", ") if p]
-        hidden = {k for k in profile if k.startswith("workspace_") or k == "last_active_timestamp"}
+        # "_"-prefixed keys are internal markers, not user-facing profile facts
+        hidden = {
+            k for k in profile
+            if k.startswith(("workspace_", "_")) or k == "last_active_timestamp"
+        }
         return {
             "dna": memory.get_dev_dna_profile(),
             "profile": {k: v for k, v in profile.items() if k not in hidden},
             "workspaces": workspaces,
             "facts": memory.get_user_facts(),
+            "notes": memory.get_developer_notes(limit=50),
+            "excalidraw": knowledge.list_excalidraw_notebooks(),
         }
+
+    @app.get("/api/notes")
+    def list_notes(q: str = ""):
+        payload = {
+            "notes": memory.get_developer_notes(limit=50),
+            "excalidraw": knowledge.list_excalidraw_notebooks(),
+            "markdown": knowledge.list_markdown_notes(max_files=30),
+            "notion_configured": knowledge.is_notion_configured(),
+        }
+        if q.strip():
+            payload["search"] = knowledge.search_all_knowledge(q.strip(), limit=8)
+        return payload
+
+    @app.post("/api/notes")
+    def create_note(body: NoteIn):
+        target = body.target.strip().lower() or "brain"
+        note_id = memory.save_developer_note(
+            title=body.title.strip(),
+            content=body.content.strip(),
+            tags=body.tags.strip(),
+            source="dashboard",
+        )
+        ex_res = None
+        md_res = None
+        if target in ("excalidraw", "all"):
+            ex_res = knowledge.add_excalidraw_note(
+                content=body.content.strip(),
+                title=body.title.strip(),
+                page_name=body.excalidraw_page.strip() or "General Notes",
+            )
+        if target in ("markdown", "md", "all"):
+            md_res = knowledge.save_markdown_note(
+                title=body.title.strip(),
+                content=body.content.strip(),
+            )
+        return {"ok": True, "id": note_id, "excalidraw": ex_res, "markdown": md_res}
+
+    @app.delete("/api/notes/{note_id}")
+    def delete_note(note_id: int):
+        if not memory.delete_developer_note(note_id):
+            raise HTTPException(404, "note not found")
+        return {"ok": True}
+
+    # --- To-do list -------------------------------------------------------
+    # Routed through TodoManager rather than memory directly so every change
+    # also rewrites the todo.md mirror (what the brain indexes) and, when the
+    # server runs inside the widget process, refreshes the widget's panel.
+    def _todos():
+        from companion.todo import get_todo_manager
+        return get_todo_manager()
+
+    @app.get("/api/todos")
+    def list_todos():
+        manager = _todos()
+        manager.carry_over()
+        return {"todos": manager.list_todos(), "summary": manager.summary()}
+
+    @app.post("/api/todos")
+    def add_todo(body: TodoIn):
+        if body.recurrence not in memory.VALID_RECURRENCES:
+            raise HTTPException(400, "recurrence must be '', daily, weekdays or weekly")
+        todo_id = _todos().add(body.title, project=body.project, recurrence=body.recurrence)
+        if todo_id is None:
+            raise HTTPException(400, "title is empty")
+        return {"ok": True, "id": todo_id}
+
+    @app.post("/api/todos/{todo_id}/complete")
+    def complete_todo(todo_id: int):
+        if not _todos().complete(todo_id):
+            raise HTTPException(404, "todo not found")
+        return {"ok": True}
+
+    @app.post("/api/todos/{todo_id}/drop")
+    def drop_todo(todo_id: int):
+        if not _todos().drop(todo_id):
+            raise HTTPException(404, "todo not found")
+        return {"ok": True}
+
+    @app.post("/api/todos/{todo_id}/star")
+    def star_todo(todo_id: int):
+        manager = _todos()
+        current = next((t for t in manager.list_todos() if t["id"] == todo_id), None)
+        if current is None:
+            raise HTTPException(404, "todo not found")
+        # Re-starring the current must-win clears it, same as the widget.
+        manager.set_must_win(None if current["is_must_win"] else todo_id)
+        return {"ok": True}
 
     @app.post("/api/memory/facts")
     def add_fact(body: FactIn):
@@ -404,12 +784,240 @@ def create_app(port=None, token=None):
     def history(days: int = 14):
         return read_history_daily(days=max(1, min(days, 60)))
 
+    # --- Personal OS v1.0 -------------------------------------------------
+    # Runs behind the same LocalOnlyGuard as every other Mission Control route.
+    # Mirror writes go to companion/data/notes/personal_os/ so agents can read
+    # STATE.md directly without calling the API.
+    @app.get("/api/os/summary")
+    def os_summary():
+        active = personal_os.list_projects(state="active", include_stage=True)
+        due = personal_os.get_due_for_review()
+        plan = personal_os.get_daily_plan()
+        inbox = memory.list_pos_ideas(status="inbox")
+        outputs = memory.list_pos_outputs(limit=10)
+        try:
+            live_sessions = status_store.get_sessions()
+        except Exception:
+            live_sessions = []
+        parked_warnings = personal_os.find_parked_session_warnings(live_sessions)
+        return {
+            "max_active": personal_os.MAX_ACTIVE_PROJECTS,
+            "active_projects": active,
+            "daily_plan": plan,
+            "due": due,
+            "inbox_count": len(inbox),
+            "recent_outputs": outputs,
+            "parked_warnings": parked_warnings,
+        }
+
+    @app.get("/api/os/known-projects")
+    def os_known_projects():
+        try:
+            import recent_projects
+            recent = recent_projects.discover_recent_projects(limit=20)
+        except Exception:
+            recent = []
+        return {"projects": personal_os.get_known_projects(recent_projects_list=recent)}
+
+    @app.post("/api/os/handoff/draft")
+    def os_draft_handoff(body: PosHandoffDraftIn):
+        draft = personal_os_llm.draft_handoff(body.project_slug, body.notes)
+        return {"ok": True, "draft": draft}
+
+    @app.get("/api/os/review")
+    def os_get_review(as_of: str = "", ai: bool = False):
+        ctx = personal_os.build_weekly_review_context(as_of=as_of or None)
+        due = personal_os.get_due_for_review(as_of=as_of or None)
+        summary_md = ctx
+        source = "template"
+        if ai:
+            drafted = personal_os_llm.draft_weekly_review(ctx)
+            summary_md = drafted["markdown"]
+            source = drafted["source"]
+        return {
+            "due": due,
+            "context_md": ctx,
+            "summary_md": summary_md,
+            "source": source,
+            "recent_reviews": memory.list_pos_reviews(limit=5),
+        }
+
+    @app.post("/api/os/review")
+    def os_save_review(body: PosReviewIn):
+        week_start = body.week_start.strip() or datetime.now().strftime("%Y-%m-%d")
+        row = memory.add_pos_review(
+            week_start=week_start,
+            summary_md=body.summary_md,
+            decisions_md=body.decisions_md,
+        )
+        return {"ok": True, "review": row}
+
+    @app.get("/api/os/projects")
+    def os_list_projects(state: str = ""):
+        return {"projects": personal_os.list_projects(state=state or None, include_stage=True)}
+
+    @app.post("/api/os/projects")
+    def os_upsert_project(body: PosProjectIn):
+        try:
+            proj = personal_os.upsert_project(
+                name=body.name,
+                slug=body.slug or None,
+                state=body.state,
+                lane=body.lane,
+                project_type=body.project_type,
+                objective=body.objective,
+                current_milestone=body.current_milestone,
+                repo_path=body.repo_path,
+                parked_until=body.parked_until,
+                park_reason=body.park_reason,
+                swap_out_slug=body.swap_out_slug or None,
+            )
+        except personal_os.FirewallError as exc:
+            raise HTTPException(409, str(exc))
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+        personal_os.export_mirrors()
+        return {"ok": True, "project": proj}
+
+    @app.patch("/api/os/projects/{slug}/state")
+    def os_update_project_state(slug: str, body: PosProjectStateIn):
+        try:
+            proj = personal_os.set_project_state(
+                slug,
+                state=body.state,
+                parked_until=body.parked_until,
+                park_reason=body.park_reason,
+                swap_out_slug=body.swap_out_slug or None,
+            )
+        except personal_os.FirewallError as exc:
+            raise HTTPException(409, str(exc))
+        except KeyError as exc:
+            raise HTTPException(404, str(exc))
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+        personal_os.export_mirrors()
+        return {"ok": True, "project": proj}
+
+    @app.get("/api/os/ideas")
+    def os_list_ideas(status: str = ""):
+        return {"ideas": memory.list_pos_ideas(status=status or None)}
+
+    @app.post("/api/os/ideas")
+    def os_capture_idea(body: PosIdeaIn):
+        problem = body.problem
+        value = body.estimated_value
+        suggested = body.suggested_project
+        source = "manual"
+        if body.use_ai:
+            active_slugs = [p["slug"] for p in personal_os.list_projects(state="active")]
+            triage = personal_os_llm.draft_idea_triage(
+                body.title, problem=problem, active_projects=active_slugs
+            )
+            problem = problem or triage["problem"]
+            value = triage["estimated_value"]
+            suggested = suggested or triage["suggested_project"]
+            source = triage["source"]
+        try:
+            idea = personal_os.capture_idea(
+                body.title,
+                problem=problem,
+                estimated_value=value,
+                suggested_project=suggested,
+                parked_until=body.parked_until,
+                park_reason=body.park_reason,
+            )
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+        personal_os.export_mirrors()
+        return {"ok": True, "idea": idea, "source": source}
+
+    @app.post("/api/os/ideas/{idea_id}/review")
+    def os_review_idea(idea_id: int, body: PosIdeaReviewIn):
+        try:
+            idea = personal_os.review_idea(
+                idea_id,
+                status=body.status,
+                parked_until=body.parked_until,
+                park_reason=body.park_reason,
+            )
+        except KeyError as exc:
+            raise HTTPException(404, str(exc))
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+        personal_os.export_mirrors()
+        return {"ok": True, "idea": idea}
+
+    @app.post("/api/os/handoff")
+    def os_save_handoff(body: PosHandoffIn):
+        source = "manual"
+        if body.use_ai and body.what_i_was_doing:
+            draft = personal_os_llm.draft_handoff(body.project_slug, body.what_i_was_doing)
+            source = draft["source"]
+            snap = personal_os.save_handoff(
+                body.project_slug,
+                what_i_was_doing=draft["what_i_was_doing"],
+                what_changed=body.what_changed or draft["what_changed"],
+                current_state=body.current_state or draft["current_state"],
+                blocker=body.blocker or draft["blocker"],
+                next_action=body.next_action or draft["next_action"],
+                relevant_files=body.relevant_files or draft["relevant_files"],
+                resume_cost=draft["resume_cost"],
+                mirror_dir=personal_os.DEFAULT_MIRROR_DIR,
+            )
+        else:
+            snap = personal_os.save_handoff(
+                body.project_slug,
+                what_i_was_doing=body.what_i_was_doing,
+                what_changed=body.what_changed,
+                current_state=body.current_state,
+                blocker=body.blocker,
+                next_action=body.next_action,
+                relevant_files=body.relevant_files,
+                resume_cost=body.resume_cost,
+                mirror_dir=personal_os.DEFAULT_MIRROR_DIR,
+            )
+        return {"ok": True, "snapshot": snap, "source": source}
+
+    @app.get("/api/os/contract/{todo_id}")
+    def os_task_contract(todo_id: int, ai: bool = False):
+        try:
+            contract = personal_os.build_task_contract(todo_id)
+        except KeyError as exc:
+            raise HTTPException(404, str(exc))
+        yaml_text = contract["yaml"]
+        source = "template"
+        if ai:
+            refined = personal_os_llm.draft_task_contract(yaml_text, contract["todo"]["title"])
+            yaml_text = refined["yaml"]
+            source = refined["source"]
+        return {"ok": True, "yaml": yaml_text, "source": source, "state_path": contract["state_path"]}
+
+    @app.get("/api/os/outputs")
+    def os_list_outputs(project: str = "", limit: int = 30):
+        return {
+            "outputs": memory.list_pos_outputs(
+                project_slug=personal_os.slugify(project) if project else None,
+                limit=max(1, min(limit, 100)),
+            )
+        }
+
+    @app.post("/api/os/outputs")
+    def os_add_output(body: PosOutputIn):
+        row = memory.add_pos_output(
+            project_slug=personal_os.slugify(body.project_slug),
+            activity=body.activity,
+            output=body.output,
+            outcome=body.outcome,
+            impact=body.impact,
+        )
+        return {"ok": True, "entry": row}
+
     return app
 
 
 def get_port():
     try:
-        return int(os.environ.get("BAYMAX_DASHBOARD_PORT", DEFAULT_PORT))
+        return int(os.environ.get("RAFIQ_DASHBOARD_PORT", DEFAULT_PORT))
     except ValueError:
         return DEFAULT_PORT
 
@@ -443,7 +1051,7 @@ def start_in_thread(port=None, log=None):
             if log:
                 log(f"Mission Control failed: {e}")
 
-    t = threading.Thread(target=_run, daemon=True, name="BaymaxDashboardThread")
+    t = threading.Thread(target=_run, daemon=True, name="RafiqDashboardThread")
     t.start()
     return t
 

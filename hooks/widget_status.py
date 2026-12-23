@@ -27,9 +27,19 @@ import secrets
 import subprocess
 import sys
 import time
+import unicodedata
 from ctypes import wintypes
 from datetime import datetime, timezone
+from itertools import islice
 from pathlib import Path
+
+try:
+    # Byte-for-byte copy of engineer-harness/harness_core/agent_usage.py (stdlib-only), shared so
+    # token accounting has one implementation. Re-sync with the harness's `sync-usage` command;
+    # never edit it here. A missing copy must not break the hook: token fields are just skipped.
+    import agent_usage
+except Exception:  # pragma: no cover - defensive
+    agent_usage = None
 
 STATUS_DIR = Path.home() / ".claude" / "widget-status"
 MAX_STDIN_BYTES = 2_000_000
@@ -43,6 +53,18 @@ WIDGET_DIR = Path(__file__).resolve().parent.parent
 WIDGET_PYTHONW = WIDGET_DIR / ".venv" / "Scripts" / "pythonw.exe"
 WIDGET_APP = WIDGET_DIR / "app.py"
 HISTORY_CSV_PATH = WIDGET_DIR / "history.csv"
+NO_SPAWN_ENV = "WIDGET_NO_SPAWN"
+
+try:
+    if str(WIDGET_DIR) not in sys.path:
+        sys.path.insert(0, str(WIDGET_DIR))
+    from status_store import simplify_task, simplify_tool_detail
+except Exception:
+    def simplify_task(prompt, task=""):
+        return prompt or task or ""
+    def simplify_tool_detail(tool, detail=""):
+        return detail or ""
+
 
 
 class _PROCESSENTRY32(ctypes.Structure):
@@ -111,7 +133,13 @@ def sanitize_session_id(raw):
 
 
 def read_payload():
-    data = sys.stdin.read(MAX_STDIN_BYTES) if not sys.stdin.isatty() else ""
+    if sys.stdin.isatty():
+        return {}
+    # Claude Code writes UTF-8. Read as text, stdin would be decoded with the
+    # Windows code page: a request would show as mojibake, or not be readable
+    # at all, for as little as one accented letter.
+    raw = getattr(sys.stdin, "buffer", None)
+    data = raw.read(MAX_STDIN_BYTES).decode("utf-8", "replace") if raw else sys.stdin.read(MAX_STDIN_BYTES)
     if not data.strip():
         return {}
     try:
@@ -314,45 +342,15 @@ def sum_turn_tokens(transcript_path, offset):
 
     One API message can span several JSONL lines (e.g. separate entries for
     its thinking block and its tool_use block), each repeating the same
-    usage object - so usage is deduplicated by message id, not per line."""
-    if not transcript_path or offset is None:
+    usage object - so usage is deduplicated by message id, not per line.
+    The reading and dedup live in the shared agent_usage module; this keeps
+    the widget's fresh-only {input, output} contract (cache excluded)."""
+    if agent_usage is None:
         return None
-    try:
-        with open(transcript_path, "r", encoding="utf-8") as handle:
-            handle.seek(offset)
-            new_content = handle.read()
-    except (OSError, ValueError):
+    usage = agent_usage.claude_turn_usage(transcript_path, offset)
+    if usage is None:
         return None
-
-    usage_by_message = {}
-    for line in new_content.splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            entry = json.loads(line)
-        except ValueError:
-            continue
-        message = entry.get("message")
-        if not isinstance(message, dict):
-            continue
-        usage = message.get("usage")
-        if not isinstance(usage, dict):
-            continue
-        # Entries without a message id can't be correlated, so each one
-        # counts once (keyed by its own entry uuid).
-        key = message.get("id") or entry.get("uuid") or id(entry)
-        usage_by_message[key] = usage
-
-    if not usage_by_message:
-        return None
-
-    input_tokens = 0
-    output_tokens = 0
-    for usage in usage_by_message.values():
-        input_tokens += int(usage.get("input_tokens") or 0)
-        output_tokens += int(usage.get("output_tokens") or 0)
-    return {"input": input_tokens, "output": output_tokens}
+    return {"input": usage["input"], "output": usage["output"]}
 
 
 def _read_transcript_tail_lines(transcript_path):
@@ -380,23 +378,9 @@ def latest_context_size(transcript_path):
     the most recent assistant usage entry in the transcript - the size of
     what gets resent (and billed) on every subsequent turn, unlike
     sum_turn_tokens()'s fresh-only per-turn total."""
-    for line in _read_transcript_tail_lines(transcript_path):
-        try:
-            entry = json.loads(line)
-        except ValueError:
-            continue
-        message = entry.get("message")
-        if not isinstance(message, dict):
-            continue
-        usage = message.get("usage")
-        if not isinstance(usage, dict):
-            continue
-        return (
-            int(usage.get("input_tokens") or 0)
-            + int(usage.get("cache_creation_input_tokens") or 0)
-            + int(usage.get("cache_read_input_tokens") or 0)
-        )
-    return None
+    if agent_usage is None:
+        return None
+    return agent_usage.claude_latest_context(transcript_path, CONTEXT_TAIL_BYTES)
 
 
 def latest_model(transcript_path):
@@ -440,7 +424,13 @@ def spawn_widget():
     outlives the hook (which Claude Code kills shortly after it returns).
     Safe to call on every SessionStart even if the widget is already
     running: its own single-instance lock (app.py) makes a redundant launch
-    a harmless no-op."""
+    a harmless no-op.
+
+    That lock lives under the home folder, so a hook run against a throwaway
+    HOME gets a lock of its own and leaves a stray widget (and a second Rafiq)
+    on the real desktop. NO_SPAWN_ENV is how such runs opt out."""
+    if os.environ.get(NO_SPAWN_ENV):
+        return
     if not WIDGET_PYTHONW.exists() or not WIDGET_APP.exists():
         return
     subprocess.Popen(
@@ -466,7 +456,7 @@ def handle_prompt_submit(session_id, cwd, payload, shell_pid):
     path, record = load_or_create(session_id, cwd, now, shell_pid)
     prompt = payload.get("prompt") or payload.get("message") or ""
     record["prompt"] = prompt
-    record["task"] = truncate(prompt)
+    record["task"] = truncate(simplify_task(prompt, prompt))
     record["status"] = "running"
     record["turnStartedAt"] = now
     # A new turn is starting - drop the previous turn's tool line so it
@@ -491,7 +481,8 @@ def handle_tool_start(session_id, cwd, payload, shell_pid):
     tool_name = payload.get("tool_name") or ""
     record["status"] = "running"
     record["currentTool"] = tool_name
-    record["currentToolDetail"] = truncate(describe_tool_use(tool_name, payload.get("tool_input")))
+    raw_detail = describe_tool_use(tool_name, payload.get("tool_input"))
+    record["currentToolDetail"] = truncate(simplify_tool_detail(tool_name, raw_detail))
     clear_permission_request_fields(record)
     atomic_write(path, record)
 
@@ -562,6 +553,7 @@ def parse_permission_choices(message):
     return ["y", "n"]
 
 
+# For Notification messages. PermissionRequest text has MAX_REQUEST_TEXT_CHARS.
 MAX_ALERT_FULL_CHARS = 2000
 
 
@@ -586,6 +578,7 @@ def handle_notification(session_id, cwd, payload, shell_pid):
     # Full message (up to 2000 chars) for the popup dialog
     full = " ".join(str(message).split())
     record["alertFull"] = full[:MAX_ALERT_FULL_CHARS]
+    record["alertCut"] = len(full) > MAX_ALERT_FULL_CHARS
     # Parsed choice tokens for rendering buttons
     record["alertChoices"] = parse_permission_choices(message)
     atomic_write(path, record)
@@ -611,6 +604,7 @@ def handle_tool_complete(session_id, cwd, payload, shell_pid):
     record["status"] = "running"
     record["alert"] = ""
     record["alertFull"] = ""
+    record.pop("alertCut", None)
     record["alertChoices"] = []
     clear_permission_request_fields(record)
     record["updatedAt"] = now
@@ -658,7 +652,7 @@ WIDGET_LOCK_NAME = "_widget.lock"
 
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 STILL_ACTIVE = 259
-_LOCK_PID_RE = re.compile(r"^[0-9]{1,10}$")
+_LOCK_PID_RE = re.compile(r"^[0-9]{1,10}\Z")
 
 
 def has_live_permission_request(record, now):
@@ -738,7 +732,7 @@ def _is_live_python_process(pid):
 def widget_is_running():
     """Whether anything can answer a remote approval. app.py holds _widget.lock
     (a QLockFile: first line is the owner's pid) for as long as it runs, and
-    it hosts every approval surface - popup, game window, dashboard, Telegram.
+    it hosts every approval surface - popup, dashboard, Telegram.
     Without it, waiting would only delay the terminal prompt for nothing."""
     try:
         text = (STATUS_DIR / WIDGET_LOCK_NAME).read_text(encoding="utf-8", errors="replace")
@@ -831,25 +825,332 @@ def safe_permission_suggestions(suggestions):
     return safe
 
 
+# --- The text a person approves ---
+#
+# It used to be one line: the command with its line breaks collapsed, or just
+# the path. "echo hi # tidy up" + newline + "rm -rf ~/x" then read as one
+# harmless comment, and an edit never showed what it wrote. Now every input
+# field is shown, as
+#
+#     Bash
+#     【⚠ SANDBOX OFF · dangerouslyDisableSandbox】 true
+#     【command · 2 lines】
+#     │ echo hi # tidy up
+#     │ rm -rf ~/x
+#     【description】 Tidy up
+#
+# The agent writes the values, so they must not be able to pass for a label.
+# A marker of ordinary characters ("description:") could be typed into a
+# command, and the bar alone isn't enough because a long line wraps to the
+# left edge. So 【 and 】 are ours only: in a value they, and brackets that look
+# like them, are spelled out as ⟨U+3010⟩, just like characters that draw
+# nothing, reorder the text around them, or paint over it.
+
+# Two or three screens of a popup is already more than anyone reads within the
+# wait; this is far above that, and still keeps the status file, which is
+# re-read by every surface, small.
+MAX_REQUEST_TEXT_CHARS = 16_000
+CUT_NOTICE = "⚠ CUT · only part of this request is here"
+# Room for a cut field's marker, plus enough of its text to recognise it.
+MIN_CUT_FIELD_CHARS = 220
+MAX_FIELD_NAME_CHARS = 120
+MAX_REQUEST_FIELDS = 500
+# Deeper values are shown as JSON; a label naming more steps is unreadable.
+MAX_FIELD_DEPTH = 6
+
+# What the call acts on comes first. Long content comes after the short
+# switches that change what the call does, and "description" last: it is the
+# agent's own account of the call, not part of what will run.
+MAIN_FIELDS = ("command", "file_path", "notebook_path", "path", "url", "pattern", "query")
+CONTENT_FIELDS = ("content", "old_string", "new_string", "new_source", "edits")
+RANK_DANGER, RANK_MAIN, RANK_SWITCH, RANK_OTHER, RANK_CONTENT, RANK_DESCRIPTION = range(6)
+
+# \Z, because $ also matches before a final line break.
+_PLAIN_FIELD_NAME_RE = re.compile(r"^[A-Za-z0-9_-]+\Z")
+# isprintable() misses these: they count as letters or marks but draw nothing.
+_INVISIBLE_CODES = frozenset([
+    0x034F, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x2800, 0x3164, 0xFFA0, 0xFFFC,
+    *range(0x180B, 0x1810), *range(0xFE00, 0xFE10), *range(0xE0100, 0xE01F0),
+])
+
+
+OVERLAY_CLASS = 1  # Unicode combining class of marks drawn through a letter
+
+
+def _is_like_our_brackets(char):
+    # By name, so the vertical and tortoise-shell forms can't be forgotten.
+    # Japanese and Chinese quotes (「」『』《》) look different and are common.
+    if char.isascii() or unicodedata.category(char) not in ("Ps", "Pe"):
+        return False
+    name = unicodedata.name(char, "")
+    # LENTICULAR too: the official name of U+FE18 misspells "bracket".
+    return ("BRACKET" in name or "LENTICULAR" in name) and "CORNER" not in name and char not in "《》"
+
+
+def _hides_text(char):
+    """Whether a character must be spelled out wherever it stands."""
+    return (
+        not char.isprintable()
+        or ord(char) in _INVISIBLE_CODES
+        or _is_like_our_brackets(char)
+        # Drawn around or through a letter, which makes it another one.
+        or unicodedata.category(char) == "Me"
+        or unicodedata.combining(char) == OVERLAY_CLASS
+    )
+
+
+class _SpelledOut(dict):
+    """str.translate() table, filled in as characters turn up. A loop over a
+    2 MB file's characters would hold up the prompt noticeably."""
+
+    def __missing__(self, code):
+        char = chr(code)
+        self[code] = f"⟨U+{code:04X}⟩" if char not in "\n\t" and _hides_text(char) else char
+        return self[code]
+
+
+_SPELLED_OUT = _SpelledOut()
+
+
+# A letter with all its marks. Three is what Hindi, Vietnamese, Thai, pointed
+# Hebrew and Arabic need. More only pile up, and a pile is drawn over the lines
+# above and below: over our labels, or over the "rm" on the next line.
+MAX_MARKS = 3
+MAX_MARKS_BELOW = 1
+MARKS_BELOW = (202, 218, 220, 222, 233, 240)  # combining classes
+
+
+def _is_mark(char):
+    category = unicodedata.category(char)
+    return (
+        category == "Mn"
+        or (category == "Mc" and unicodedata.combining(char) not in (0, 9))
+        or _is_syllable_part(char)
+    )
+
+
+def _is_syllable_part(char):
+    # Korean vowels and final consonants have no width of their own either.
+    return "\u1161" <= char <= "\u11ff" or "\ud7b0" <= char <= "\ud7fb"
+
+
+def _marks_that_fit(base, marks):
+    """How many of the marks written after `base` may be drawn on it."""
+    hangul = "\u1100" <= base <= "\u115f" or "\ua960" <= base <= "\ua97f" or "\uac00" <= base <= "\ud7a3"
+    if not (base.isalpha() or (base and unicodedata.category(base) == "Mc")):
+        return 0  # on a space, a digit or our own bar
+    below = 0
+    for count, mark in enumerate(marks):
+        below += unicodedata.combining(mark) in MARKS_BELOW
+        if (
+            count == MAX_MARKS
+            or below > MAX_MARKS_BELOW
+            or mark in marks[:count]
+            or (_is_syllable_part(mark) and not hangul)
+        ):
+            return count
+    return len(marks)
+
+
+def _spell_out(text):
+    text = text.translate(_SPELLED_OUT)
+    if text.isascii():
+        return text
+    # A pattern for just the marks in this text: one for all of Unicode would
+    # take longer to build than the whole hook may.
+    present = "".join(char for char in set(text) if _is_mark(char))
+    if not present:
+        return text
+    known = {}
+
+    def replace(match):
+        start = match.start()
+        key = (text[start - 1] if start else "", match.group())
+        if key not in known:
+            fit = _marks_that_fit(*key)
+            known[key] = key[1][:fit] + "".join(f"⟨U+{ord(mark):04X}⟩" for mark in key[1][fit:])
+        return known[key]
+
+    return re.sub(f"[{re.escape(present)}]+", replace, text)
+
+
+def _spell_out_one_line(text):
+    return _spell_out(text).replace("\n", "⟨U+000A⟩").replace("\t", "⟨U+0009⟩")
+
+
+def _is_danger_flag(name, value):
+    # Anything but a plain "off" counts: a value of the wrong type may still
+    # be read as true by whoever receives it.
+    return "danger" in name.lower() and value is not None and value is not False
+
+
+def _field_rank(name, value):
+    if _is_danger_flag(name, value):
+        return RANK_DANGER, 0
+    if name in MAIN_FIELDS:
+        return RANK_MAIN, MAIN_FIELDS.index(name)
+    if name in CONTENT_FIELDS:
+        return RANK_CONTENT, CONTENT_FIELDS.index(name)
+    if name == "description":
+        return RANK_DESCRIPTION, 0
+    return (RANK_OTHER, 0) if isinstance(value, (str, list, dict)) else (RANK_SWITCH, 0)
+
+
+def _field_name(name):
+    """The name as it goes into a label, and whether it was shortened. Names
+    come from the agent too: an unusual one is quoted, so "a.b" can't pass for
+    b inside a, nor a made-up name for one of our notes."""
+    if _PLAIN_FIELD_NAME_RE.match(name) and len(name) <= MAX_FIELD_NAME_CHARS:
+        return name, False
+    short = name[:MAX_FIELD_NAME_CHARS]
+    return _spell_out_one_line(json.dumps(short, ensure_ascii=False)), short != name
+
+
+def _request_fields(value, label="", rank=None, warning="", depth=0):
+    """Yields (rank, label, text, name_cut) for every value in the input,
+    however deeply nested, most important first."""
+    if isinstance(value, dict) and value and depth < MAX_FIELD_DEPTH:
+        for name, item in sorted(value.items(), key=lambda pair: _field_rank(*pair)):
+            shown, name_cut = _field_name(name)
+            item_warning = warning
+            if _is_danger_flag(name, item):
+                item_warning = "⚠ SANDBOX OFF · " if name == "dangerouslyDisableSandbox" else "⚠ DANGEROUS · "
+            item_rank = _field_rank(name, item)[0] if rank is None else rank
+            path = f"{label}.{shown}" if label else shown
+            for field in _request_fields(item, path, item_rank, item_warning, depth + 1):
+                yield (*field[:3], field[3] or name_cut)
+        return
+    rank = RANK_OTHER if rank is None else rank
+    label = label or "input"
+    if isinstance(value, list) and value and depth < MAX_FIELD_DEPTH:
+        for number, item in enumerate(value, 1):
+            yield from _request_fields(item, f"{label}[{number} of {len(value)}]", rank, warning, depth + 1)
+        return
+    if value == "" or value == [] or value == {}:
+        kind = {str: "empty", list: "empty list", dict: "empty object"}[type(value)]
+        yield rank, f"{warning}{label} · {kind}", "", False
+        return
+    text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, default=str)
+    yield rank, warning + label, text, False
+
+
+class _Field:
+    """One labelled value, drawn in full or cut to a given size."""
+
+    def __init__(self, label, text):
+        lines = text.count("\n") + 1
+        notes = [f"{lines:,} lines"] if lines > 1 else []
+        if "\r\n" in text:
+            notes.append("CRLF")
+        self.label = " · ".join([label, *notes])
+        self.unseen = 0
+        half = 2 * MAX_REQUEST_TEXT_CHARS
+        if len(text) > 2 * half:
+            # The middle of a huge value is never shown, so don't work on it.
+            # Each half is still longer than the limit once CRLF is one
+            # character, which puts the seam inside the part that is cut.
+            self.unseen = len(text) - 2 * half
+            text = text[:half] + text[-half:]
+        body = _spell_out(text.replace("\r\n", "\n")).replace("\n", "\n│ ")
+        self.body = body
+        separator = "\n│ " if "\n" in body else " " if body else ""
+        self.whole = f"【{self.label}】{separator}{body}"
+
+    @property
+    def smallest(self):
+        return min(len(self.whole), len(self.label) + MIN_CUT_FIELD_CHARS)
+
+    def draw(self, size):
+        """Both ends are kept: what a long command ends with matters as much
+        as how it starts."""
+        if len(self.whole) <= size:
+            return self.whole
+        room = size - len(self.label) - 80  # the brackets, bars and marker below
+        head_size = room * 2 // 3
+        head = self.body[:head_size]
+        start = len(self.body) - (room - head_size)
+        line_break = self.body.rfind("\n", 0, start + 1)
+        ellipsis = "…"
+        if line_break != -1 and start - line_break <= 3:
+            start, ellipsis = line_break + 3, ""  # never begin inside a bar
+        while start < len(self.body) and _is_mark(self.body[start]):
+            start += 1  # its letter is cut off, and it would land on our "…"
+        tail = self.body[start:]
+        hidden = self.unseen + len(self.body) - len(head) - len(tail)
+        # Half of a ⟨U+202E⟩ would no longer say what it stands for.
+        head = re.sub(r"⟨[^⟩]*$", "", re.sub(r"\n│? ?$", "", head))
+        tail = re.sub(r"^[U+0-9A-F]*⟩", "", tail)
+        return f"【{self.label}】\n│ {head}\n【about {hidden:,} characters not shown】\n│ {ellipsis}{tail}"
+
+
+def _share_room(fields, room):
+    """How many characters each (rank, field) gets, or fewer entries when not
+    all fit. What the call acts on is served first, so a padded description
+    can't push part of the command out; the rest share evenly, so an edit
+    shows both its old and its new text."""
+    sizes = []
+    for _, field in fields:
+        if room < field.smallest + 1:
+            break
+        sizes.append(field.smallest)
+        room -= field.smallest + 1
+    order = sorted(range(len(sizes)), key=lambda i: (fields[i][0] > RANK_SWITCH, len(fields[i][1].whole)))
+    for position, i in enumerate(order):
+        first_group = fields[i][0] <= RANK_SWITCH
+        waiting = sum(1 for j in order[position:] if (fields[j][0] <= RANK_SWITCH) == first_group)
+        extra = min(len(fields[i][1].whole) - sizes[i], room // waiting)
+        sizes[i] += extra
+        room -= extra
+    return sizes
+
+
 def describe_permission_request(tool_name, tool_input):
-    """The full text someone approves from a popup or a phone. Unlike
-    describe_tool_use() nothing is shortened: approving 'cd widget/' when the
-    real command is 'cd C:/x && rm -rf build' is the thing to avoid."""
-    tool_input = tool_input if isinstance(tool_input, dict) else {}
+    """(text, cut): the text someone approves from a popup or a phone, and
+    whether part of the request is missing from it. Unlike describe_tool_use()
+    nothing is shortened to look nicer: approving 'cd widget/' when the real
+    command is 'cd C:/x && rm -rf build' is the thing to avoid."""
+    title = _spell_out_one_line(tool_name[:MAX_FIELD_NAME_CHARS]) if tool_name else "Claude wants to use a tool"
+    if tool_input is None or tool_input == {}:
+        found = []
+    else:
+        found = list(islice(_request_fields(tool_input), MAX_REQUEST_FIELDS + 1))
+    fields = [(rank, _Field(label, text)) for rank, label, text, _ in found[:MAX_REQUEST_FIELDS]]
+    whole = "\n".join([title, *(field.whole for _, field in fields)] if fields else [title, "【no input】"])
+    if (
+        tool_name
+        and len(tool_name) <= MAX_FIELD_NAME_CHARS
+        and len(found) <= MAX_REQUEST_FIELDS
+        and not any(name_cut for *_, name_cut in found)
+        and len(whole) <= MAX_REQUEST_TEXT_CHARS
+    ):
+        return whole, False
+
+    top = f"{title}\n【{CUT_NOTICE}】"
+    # Said again at the end, where someone who scrolled there will be. The
+    # closing "…" is what a widget started before alertCut existed looks for.
+    bottom = f"【{CUT_NOTICE}】 …"
+    more = "【more fields not shown】"
+    sizes = _share_room(fields, MAX_REQUEST_TEXT_CHARS - len(top) - len(bottom) - len(more) - 3)
+    parts = [top, *(field.draw(size) for (_, field), size in zip(fields, sizes))]
+    if len(sizes) < len(found):
+        parts.append(more)
+    return "\n".join([*parts, bottom]), True
+
+
+def summarize_permission_request(tool_name, tool_input):
+    """The one-line version for the session row. Line breaks stay visible
+    here too, for the same reason as above."""
     name = tool_name or "a tool"
-    if tool_name == "Bash" and tool_input.get("command"):
-        text = f"Bash: {tool_input.get('command')}"
-        description = tool_input.get("description")
-        return f"{text}  ({description})" if description else text
-    for key in ("file_path", "notebook_path", "path", "url"):
-        if tool_input.get(key):
-            return f"{name}: {tool_input.get(key)}"
-    if tool_input:
-        try:
-            return f"{name}: {json.dumps(tool_input, ensure_ascii=False, default=str)}"
-        except (TypeError, ValueError):
-            pass
-    return f"Claude wants to use {name}"
+    if not isinstance(tool_input, dict) or not tool_input:
+        return truncate(f"Claude wants to use {name}")
+    main = next((tool_input[key] for key in MAIN_FIELDS if tool_input.get(key)), None)
+    if main is None:
+        main = json.dumps(tool_input, ensure_ascii=False, default=str)
+    warning = " (sandbox off)" if _is_danger_flag(
+        "dangerouslyDisableSandbox", tool_input.get("dangerouslyDisableSandbox")
+    ) else ""
+    line = str(main).strip().replace("\r\n", "\n").replace("\n", " ⏎ ")
+    return truncate(_spell_out(truncate(f"{name}{warning}: {line}")))
 
 
 def permission_response_path(session_id, request_id):
@@ -960,6 +1261,7 @@ def _finished_record(record, answered):
         updated["status"] = "running"
         updated["alert"] = ""
         updated["alertFull"] = ""
+        updated.pop("alertCut", None)
         updated["alertChoices"] = []
         clear_permission_request_fields(updated)
         updated["updatedAt"] = time.time()
@@ -1041,12 +1343,26 @@ def handle_permission_request(session_id, cwd, payload, shell_pid):
     request_id = secrets.token_hex(16) if wait_seconds > 0 and widget_is_running() else ""
 
     path, record = load_or_create(session_id, cwd, now, shell_pid)
-    message = describe_permission_request(tool_name, tool_input)
+    try:
+        text, cut = describe_permission_request(tool_name, tool_input)
+        summary = summarize_permission_request(tool_name, tool_input)
+        readable = bool(tool_name)
+    except Exception:
+        readable = False
+    if not readable:
+        # Nobody can judge a request we can't describe, so nobody is asked to:
+        # without an id the terminal's own prompt is the only way to answer.
+        request_id = ""
+        text, cut = f"This request could not be read.\n【{CUT_NOTICE}】 …", True
+        summary = "This request could not be read"
     record["status"] = "permission"
     record["currentTool"] = tool_name
-    record["currentToolDetail"] = truncate(describe_tool_use(tool_name, tool_input))
-    record["alert"] = truncate(message)
-    record["alertFull"] = " ".join(message.split())[:MAX_ALERT_FULL_CHARS]
+    # Not describe_tool_use(): surfaces show this line right above the request,
+    # where 'cd widget/ && rm x' for another folder would contradict it.
+    record["currentToolDetail"] = summary
+    record["alert"] = summary
+    record["alertFull"] = text
+    record["alertCut"] = cut
     record["alertSource"] = ALERT_SOURCE_PERMISSION_REQUEST
     record["permToolKey"] = permission_tool_key(tool_name, tool_input)
     if request_id:

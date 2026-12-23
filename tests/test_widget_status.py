@@ -8,6 +8,7 @@ import time
 
 import pytest
 
+import antigravity_status as ags
 import widget_status as ws
 
 
@@ -502,6 +503,26 @@ class TestDetectLanguageIcon:
 
 
 class TestSpawnWidget:
+    @pytest.fixture(autouse=True)
+    def allow_spawn(self, monkeypatch):
+        """conftest turns launching off for the whole run; Popen is faked here."""
+        monkeypatch.delenv("WIDGET_NO_SPAWN", raising=False)
+
+    @pytest.mark.parametrize("module", [ws, ags], ids=["claude", "antigravity"])
+    @pytest.mark.parametrize("value, launches", [("1", 0), ("", 1)])
+    def test_no_spawn_env_blocks_launch(self, tmp_path, monkeypatch, module, value, launches):
+        for name in ("WIDGET_PYTHONW", "WIDGET_APP"):
+            target = tmp_path / name
+            target.write_text("", encoding="utf-8")
+            monkeypatch.setattr(module, name, target)
+        calls = []
+        monkeypatch.setattr(module.subprocess, "Popen", lambda *a, **k: calls.append(a))
+        monkeypatch.setenv("WIDGET_NO_SPAWN", value)
+
+        module.spawn_widget()
+
+        assert len(calls) == launches
+
     def test_launches_pythonw_with_app_path(self, tmp_path, monkeypatch):
         pythonw = tmp_path / "pythonw.exe"
         pythonw.write_text("", encoding="utf-8")
@@ -1072,8 +1093,10 @@ class TestPermissionHelpers:
         assert ws.widget_is_running() is True
 
     def test_describe_permission_request_keeps_the_full_command(self):
-        text = ws.describe_permission_request("Bash", {"command": 'cd "C:/a/b" && rm -rf build'})
+        text, cut = ws.describe_permission_request("Bash", {"command": 'cd "C:/a/b" && rm -rf build'})
         assert 'cd "C:/a/b" && rm -rf build' in text
-        assert ws.describe_permission_request("Edit", {"file_path": "C:/x/app.py"}) == "Edit: C:/x/app.py"
-        assert ws.describe_permission_request("", None) == "Claude wants to use a tool"
+        assert cut is False
+        # The one-line version for the row; tests/test_permission_text.py covers the full text.
+        assert ws.summarize_permission_request("Edit", {"file_path": "C:/x/app.py"}) == "Edit: C:/x/app.py"
+        assert ws.summarize_permission_request("", None) == "Claude wants to use a tool"
 

@@ -1,4 +1,4 @@
-"""Deep Project Reader for Baymax.
+"""Deep Project Reader for Rafiq.
 
 Scans any directory/repo (full path, relative path, or project name inside a
 configured workspace) and extracts:
@@ -6,7 +6,7 @@ configured workspace) and extracts:
 - Tech stack (dependencies, languages, frameworks)
 - Directory layout & entry points
 - Git branch & recent commit history
-Stores findings in developer_profile.db so Baymax remembers what each project does.
+Stores findings in developer_profile.db so Rafiq remembers what each project does.
 """
 
 import json
@@ -231,7 +231,7 @@ def main():
         sys.exit(1)
 
     print("=" * 60)
-    print(f" BAYMAX PROJECT SCAN: {res['name']}")
+    print(f" RAFIQ PROJECT SCAN: {res['name']}")
     print("=" * 60)
     print(f"Path       : {res['path']}")
     print(f"Languages  : {', '.join(res['languages']) or 'None'}")
@@ -245,7 +245,7 @@ def main():
         print("-" * 40)
         print(res["readme_summary"])
     print("=" * 60)
-    print(f"\n[Saved to Baymax's SQLite Memory Database]")
+    print(f"\n[Saved to Rafiq's SQLite Memory Database]")
 
 
 if __name__ == "__main__":

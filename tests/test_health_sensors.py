@@ -1,4 +1,4 @@
-"""Unit tests for Baymax developer health, circadian sleep, and ergonomics sensors."""
+"""Unit tests for Rafiq developer health, circadian sleep, and ergonomics sensors."""
 
 from datetime import datetime, timedelta
 import tempfile
@@ -143,6 +143,6 @@ def test_health_manager_integration(temp_db):
     assert summary["water_count"] == 2
 
     card = manager.format_summary_card()
-    assert "BAYMAX HEALTHCARE VITALS" in card
+    assert "RAFIQ HEALTHCARE VITALS" in card
     assert "Current Focus Streak: 25 mins" in card
     assert "Water Logged: 2 glasses" in card

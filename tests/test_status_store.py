@@ -43,6 +43,54 @@ class TestGetSessions:
         assert order[1:3] == ["run", "idle"]  # active, most recent first
         assert order[3] == "fin"
 
+    def test_opencode_sessions_are_merged_in(self, status_dir, monkeypatch):
+        import opencode_sessions
+
+        now = time.time()
+        monkeypatch.setattr(
+            opencode_sessions,
+            "query_sessions",
+            lambda *args, **kwargs: [{
+                "session_id": "ses_live",
+                "title": "Fix the widget",
+                "directory": "C:/x/widget",
+                "project": "widget",
+                "model": "deepseek-v4.1-flash",
+                "created_at": now - 120,
+                "updated_at": now - 3,
+                "running": True,
+                "tokens_in": 1000,
+                "tokens_out": 50,
+                "context_tokens": 5000,
+                "current_tool": "bash",
+                "current_tool_detail": "Running pytest -q",
+            }],
+        )
+        write_session(status_dir, "idle", "idle", 20)
+
+        sessions = status_store.get_sessions()
+        by_id = {s.session_id: s for s in sessions}
+        live = by_id["ses_live"]
+        assert live.tool == "opencode"
+        assert live.display_status == "running"
+        assert live.task == "Fix the widget"
+        assert live.model == "deepseek-v4.1-flash"
+        assert live.has_context
+        assert live.current_tool_detail == "Running pytest -q"
+        # A running OpenCode row sorts ahead of hook rows.
+        assert sessions[0].session_id == "ses_live"
+
+    def test_opencode_failure_leaves_hook_sessions_intact(self, status_dir, monkeypatch):
+        import opencode_sessions
+
+        def boom(*args, **kwargs):
+            raise RuntimeError("database moved")
+
+        monkeypatch.setattr(opencode_sessions, "query_sessions", boom)
+        write_session(status_dir, "idle", "idle", 20)
+
+        assert [s.session_id for s in status_store.get_sessions()] == ["idle"]
+
     def test_running_goes_stale_after_threshold(self, status_dir):
         write_session(status_dir, "old", "running", status_store.STALE_AFTER_SECONDS + 60)
         write_session(status_dir, "fresh", "running", 5)
@@ -91,6 +139,15 @@ class TestGetSessions:
         session = status_store.get_sessions()[0]
         assert session.context_tokens == 82_000
         assert session.has_context
+
+    def test_hook_context_window_mirrors_context_tokens(self, status_dir):
+        # The Claude/Antigravity hook's contextTokens is already the latest
+        # turn's size, so both fields carry it - there's no separate total to
+        # report and the row shows a single pill.
+        write_session(status_dir, "t", "finished", 5, contextTokens=82_000)
+        session = status_store.get_sessions()[0]
+        assert session.context_window == 82_000
+        assert session.has_window
 
     def test_missing_context_tokens_default_to_zero(self, status_dir):
         write_session(status_dir, "t", "running", 5)
@@ -244,3 +301,34 @@ class TestTurnTracking:
         assert s.turn_duration == 0.0
         assert s.turn_started_at == 0.0
         assert s.prompt == "some task"
+
+
+class TestSimplifyDescription:
+    def test_task_notification_with_summary(self):
+        raw = '<task-notification>\n<task-id>xyz</task-id>\n<summary>Agent "5C: migrate plan_tier flag" finished</summary>\n</task-notification>'
+        assert status_store.simplify_task(raw) == 'Agent "5C: migrate plan_tier flag" finished'
+
+    def test_task_notification_fallback(self):
+        raw = '<task-notification>\n<task-id>xyz</task-id>\n<status>completed</status>\n</task-notification>'
+        assert status_store.simplify_task(raw) == 'Background task completed'
+
+    def test_agent_message_subagent_handback(self):
+        raw = (
+            '<agent-message from="abc">\n'
+            '[Subagent hand-back] The text below is the final report... The report follows:\n'
+            '  ## Verdict: REFUTED\n'
+            '  The fixes from my last report hold.\n'
+            '</agent-message>'
+        )
+        assert status_store.simplify_task(raw) == 'Subagent: Verdict: REFUTED — The fixes from my last report hold.'
+
+    def test_human_prompt_preserved(self):
+        assert status_store.simplify_task("how about we divide it into features") == "how about we divide it into features"
+
+    def test_simplify_tool_detail_task_waiting(self):
+        raw = 'Running F="C:/tasks/bb4.output"; for i in $(seq 1 55); do grep -qE "..."'
+        assert status_store.simplify_tool_detail("Bash", raw) == "Waiting for background task"
+
+    def test_simplify_tool_detail_python_script(self):
+        raw = 'Running python - <<\'PYEOF\' p="test_variant.py" s=open(p).read()'
+        assert status_store.simplify_tool_detail("Bash", raw) == "Running python script (test_variant.py)"

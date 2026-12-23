@@ -39,7 +39,11 @@ class Session:
     started_at: float
     updated_at: float
     alert: str = ""
-    alert_full: str = ""          # full permission message (up to 2000 chars)
+    alert_full: str = ""          # the whole request, line breaks kept (see widget_status.py)
+    # The hook's own word on whether alert_full is only part of the request.
+    # None when it didn't say (Antigravity, or a record from an older hook);
+    # permission_delivery.is_request_text_cut() decides then.
+    alert_cut: object = None
     alert_choices: list = None    # parsed option tokens e.g. ["y","n","always"]
     # Nonce of the pending permission request (Antigravity's gated tools,
     # Claude Code's PermissionRequest hook). A response file must echo it
@@ -50,7 +54,16 @@ class Session:
 
     tokens_in: int = 0
     tokens_out: int = 0
+    # Cumulative prompt size across every turn of the session ("context so
+    # far"). For Claude/Antigravity hooks this is already the latest turn's
+    # size (latest_context_size reads the transcript tail), but OpenCode's
+    # session_v2 exposes only running totals, so for those rows this is the
+    # multi-million-token sum and context_window below is the comparable one.
     context_tokens: int = 0
+    # Size of the most recent turn's prompt - the actual current context
+    # window. Mirrors context_tokens for hook rows; OpenCode computes it from
+    # the newest assistant message's usage block.
+    context_window: int = 0
     shell_pid: int = 0
     current_tool: str = ""
     current_tool_detail: str = ""
@@ -70,6 +83,10 @@ class Session:
         return self.context_tokens > 0
 
     @property
+    def has_window(self):
+        return self.context_window > 0
+
+    @property
     def has_model(self):
         return bool(self.model)
 
@@ -78,71 +95,292 @@ class Session:
         return max(0.0, time.time() - self.updated_at)
 
 
+
+def _clean_one_line(s: str, limit: int = 160) -> str:
+    s = " ".join(s.split())
+    if len(s) > limit:
+        return s[:limit - 1].rstrip() + "…"
+    return s
+
+
+def simplify_task(prompt: str, task: str = "") -> str:
+    """Converts raw prompt/task descriptions into clean, simple human-readable words.
+    
+    Filters out internal harness boilerplate like Claude Code subagent hand-back disclaimers,
+    <task-notification> XML tags, background worker notifications, and raw system messages,
+    while preserving actual user prompts and extracting meaningful outcomes.
+    """
+    text = (prompt or task or "").strip()
+    if not text:
+        return ""
+
+    # 1. <task-notification> handling
+    if "<task-notification>" in text or "<task-id>" in text:
+        m_sum = re.search(r"<summary>(.*?)</summary>", text, re.DOTALL | re.IGNORECASE)
+        if m_sum and m_sum.group(1).strip():
+            return _clean_one_line(m_sum.group(1).strip())
+        
+        m_res = re.search(r"<result>(.*?)</result>", text, re.DOTALL | re.IGNORECASE)
+        if m_res and m_res.group(1).strip():
+            clean_res = _clean_one_line(m_res.group(1).strip())
+            if len(clean_res) > 10 and not clean_res.startswith("This agent's report was delivered"):
+                return clean_res
+        
+        m_stat = re.search(r"<status>(.*?)</status>", text, re.DOTALL | re.IGNORECASE)
+        status_val = m_stat.group(1).strip() if m_stat else "completed"
+        return f"Background task {status_val}"
+
+    # 2. <agent-message> & Subagent hand-back handling
+    if "<agent-message" in text or "[Subagent hand-back]" in text:
+        if "The report follows:" in text:
+            after = text.split("The report follows:", 1)[1].strip()
+        elif "[Subagent hand-back]" in text:
+            parts = re.split(r"\[Subagent hand-back\].*?\n\s*", text, flags=re.DOTALL)
+            after = parts[-1].strip() if len(parts) > 1 else text
+        else:
+            after = re.sub(r"<agent-message[^>]*>", "", text)
+            after = re.sub(r"</agent-message>", "", after).strip()
+
+        after = re.sub(r"<[^>]+>", " ", after).strip()
+        
+        lines = [l.strip() for l in after.splitlines() if l.strip()]
+        if lines:
+            first_line = lines[0]
+            first_line = re.sub(r"^#+\s*", "", first_line)
+            first_line = re.sub(r"\*\*([^*]+)\*\*", r"\1", first_line)
+            first_line = re.sub(r"`([^`]+)`", r"\1", first_line)
+            
+            if len(first_line) < 35 and len(lines) > 1:
+                second_line = re.sub(r"^#+\s*", "", lines[1])
+                second_line = re.sub(r"\*\*([^*]+)\*\*", r"\1", second_line)
+                second_line = re.sub(r"`([^`]+)`", r"\1", second_line)
+                combined = f"Subagent: {first_line} — {second_line}"
+                return _clean_one_line(combined)
+            else:
+                return _clean_one_line(f"Subagent: {first_line}")
+        return "Subagent completed task"
+
+    # 3. Strip any other XML-like tags (e.g. <user-request>, <system-message>, etc.)
+    text = re.sub(r"<[^>]+>", " ", text)
+    
+    # 4. Clean markdown formatting
+    text = re.sub(r"\*\*([^*]+)\*\*", r"\1", text)
+    text = re.sub(r"`([^`]+)`", r"\1", text)
+    
+    return _clean_one_line(text)
+
+
+def simplify_tool_detail(tool_name: str, detail: str) -> str:
+    """Converts technical shell commands or internal tool detail strings into simple words."""
+    if not detail:
+        return ""
+    
+    detail = _clean_one_line(detail)
+
+    # 1. Background task watcher / polling
+    if "tasks/" in detail and (".output" in detail or "seq " in detail or "grep" in detail):
+        return "Waiting for background task"
+
+    # 2. Python inline heredoc / python -c
+    if "python" in detail.lower() and ("<<'pyeof'" in detail.lower() or "pyeof" in detail.lower() or "-c " in detail):
+        m_file = re.search(r"""[pP]=["']([^"']+\.py)["']""", detail)
+        if m_file:
+            fname = Path(m_file.group(1)).name
+            return f"Running python script ({fname})"
+        return "Running inline python script"
+
+    # 3. Simplify pytest
+    m_pytest = re.search(r'(?:python(?:\.exe)?\s+(?:-X\s+\S+\s+)?-m\s+)?pytest\s+([^\s;|]+)', detail)
+    if m_pytest:
+        target = m_pytest.group(1).rstrip()
+        return f"Running pytest {target}"
+
+    # 4. Chained shell commands
+    if detail.startswith("Running ") or detail.startswith("cd "):
+        cmd = detail[8:] if detail.startswith("Running ") else detail
+        parts = [p.strip() for p in re.split(r'\s*(?:;|&&)\s*', cmd) if p.strip()]
+        if len(parts) > 2:
+            first_cmd = parts[0]
+            if first_cmd.startswith("cd "):
+                first_cmd = parts[1] if len(parts) > 1 else first_cmd
+            first_cmd = re.sub(r'\s*\|\s*.*$', '', first_cmd)
+            first_cmd = re.sub(r'\s*2>&1.*$', '', first_cmd)
+            return _clean_one_line(f"Running {first_cmd} (+ {len(parts)-1} more commands)")
+
+    return detail
+
+
+_LONE_SURROGATE_RE = re.compile("[\ud800-\udfff]")
+
+
+def _encodable(fields):
+    """The fields with half characters replaced. JSON may carry a lone
+    surrogate and json.loads accepts it, but it can't be written as UTF-8: one
+    in any session's text made every dashboard response fail, so all sessions
+    vanished. Done here because every source of sessions passes through."""
+    return {
+        key: _LONE_SURROGATE_RE.sub("\ufffd", value) if isinstance(value, str) else value
+        for key, value in fields.items()
+    }
+
+
+_file_cache = {}  # str(path) -> ((st_mtime_ns, st_size), parsed_fields_dict)
+_FILE_CACHE_MAX = 256
+
+
+def clear_cache():
+    _file_cache.clear()
+
+
 def _load_one(path):
+    cache_key = str(path)
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        st = path.stat()
+    except OSError:
+        _file_cache.pop(cache_key, None)
         return None
 
-    session_id = data.get("sessionId")
-    updated_at = data.get("updatedAt")
-    if not session_id or not isinstance(updated_at, (int, float)):
-        return None
+    sig = (st.st_mtime_ns, st.st_size)
+    cached = _file_cache.get(cache_key)
+    if cached is not None and cached[0] == sig:
+        fields = cached[1]
+    else:
+        try:
+            data = _encodable(json.loads(path.read_text(encoding="utf-8")))
+        except (OSError, ValueError):
+            return None
 
-    age = time.time() - updated_at
+        session_id = data.get("sessionId")
+        updated_at = data.get("updatedAt")
+        if not session_id or not isinstance(updated_at, (int, float)):
+            return None
+
+        tokens = data.get("tokens") or {}
+        raw_prompt = data.get("prompt") or ""
+        raw_task = data.get("task", "")
+        task_desc = simplify_task(raw_prompt, raw_task)
+        tool_detail = data.get("currentToolDetail", "")
+        if data.get("status") != "permission":
+            # "Running a (+ 2 more commands)" is fine for a call that runs, not
+            # for one somebody is about to approve.
+            tool_detail = simplify_tool_detail(data.get("currentTool", ""), tool_detail)
+        ctx_tokens = int(data.get("contextTokens") or 0)
+
+        fields = {
+            "session_id": session_id,
+            "project": data.get("project") or "unknown",
+            "cwd": data.get("cwd", ""),
+            "task": task_desc or raw_task,
+            "status": data.get("status", "idle"),
+            "started_at": data.get("startedAt", updated_at),
+            "updated_at": updated_at,
+            "alert": data.get("alert", ""),
+            "alert_full": data.get("alertFull", ""),
+            "alert_cut": data.get("alertCut"),
+            "alert_choices": data.get("alertChoices") or None,
+            "perm_request_id": str(data.get("permRequestId") or ""),
+            "tokens_in": int(tokens.get("input") or 0),
+            "tokens_out": int(tokens.get("output") or 0),
+            "context_tokens": ctx_tokens,
+            # The hook already reports the current turn's context size, so the
+            # cumulative and window figures coincide for these rows.
+            "context_window": ctx_tokens,
+            "shell_pid": int(data.get("shellPid") or 0),
+            "current_tool": data.get("currentTool", ""),
+            "current_tool_detail": tool_detail,
+            "language_icon": data.get("languageIcon", ""),
+            "model": data.get("model") or "",
+            "tool": data.get("tool", "claude"),
+            "turn_duration": float(data.get("turnDuration") or 0.0),
+            "turn_started_at": float(data.get("turnStartedAt") or 0.0),
+            "prompt": task_desc or raw_prompt,
+        }
+        if len(_file_cache) >= _FILE_CACHE_MAX:
+            _file_cache.clear()
+        _file_cache[cache_key] = (sig, fields)
+
+    age = time.time() - fields["updated_at"]
     if age > INACTIVE_TIMEOUT_SECONDS:
         path.unlink(missing_ok=True)
+        _file_cache.pop(cache_key, None)
         return None
 
-    status = data.get("status", "idle")
-    display_status = status
-    if status == "running" and age > STALE_AFTER_SECONDS:
-        display_status = "stale"
+    status = fields["status"]
+    display_status = "stale" if (status == "running" and age > STALE_AFTER_SECONDS) else status
+    return Session(display_status=display_status, **fields)
 
-    tokens = data.get("tokens") or {}
 
-    return Session(
-        session_id=session_id,
-        project=data.get("project") or "unknown",
-        cwd=data.get("cwd", ""),
-        task=data.get("task", ""),
-        status=status,
-        display_status=display_status,
-        started_at=data.get("startedAt", updated_at),
-        updated_at=updated_at,
-        alert=data.get("alert", ""),
-        alert_full=data.get("alertFull", ""),
-        alert_choices=data.get("alertChoices") or None,
-        perm_request_id=str(data.get("permRequestId") or ""),
+def _opencode_sessions():
+    """OpenCode rows, mapped into the same Session shape the hooks produce.
 
-        tokens_in=int(tokens.get("input") or 0),
-        tokens_out=int(tokens.get("output") or 0),
-        context_tokens=int(data.get("contextTokens") or 0),
-        shell_pid=int(data.get("shellPid") or 0),
-        current_tool=data.get("currentTool", ""),
-        current_tool_detail=data.get("currentToolDetail", ""),
-        language_icon=data.get("languageIcon", ""),
-        model=data.get("model") or "",
-        tool=data.get("tool", "claude"),
-        turn_duration=float(data.get("turnDuration") or 0.0),
-        turn_started_at=float(data.get("turnStartedAt") or 0.0),
-        prompt=data.get("prompt") or data.get("task", ""),
-    )
+    Imported lazily: status_store is imported by the GUI, and this is the
+    only place that needs sqlite access at all."""
+    try:
+        import opencode_sessions
+        rows = opencode_sessions.query_sessions()
+    except Exception:
+        return []
+    sessions = []
+    for row in map(_encodable, rows):
+        status = "running" if row["running"] else "idle"
+        sessions.append(Session(
+            session_id=row["session_id"],
+            project=row["project"],
+            cwd=row["directory"],
+            task=row["title"],
+            status=status,
+            display_status=status,
+            started_at=row["created_at"],
+            updated_at=row["updated_at"],
+            tokens_in=row["tokens_in"],
+            tokens_out=row["tokens_out"],
+            context_tokens=row["context_tokens"],
+            context_window=row.get("context_window", 0),
+            current_tool=row["current_tool"],
+            current_tool_detail=simplify_tool_detail(
+                row["current_tool"], row["current_tool_detail"]
+            ),
+            model=row["model"],
+            tool="opencode",
+        ))
+    return sessions
+
+
+TOOL_DISPLAY_NAMES = {
+    "claude": "Claude Code",
+    "antigravity": "Google Antigravity",
+    "opencode": "OpenCode",
+}
+TOOL_SHORT_NAMES = {
+    "claude": "Claude",
+    "antigravity": "Antigravity",
+    "opencode": "OpenCode",
+}
+
+
+def tool_display_name(tool):
+    name = (tool or "claude").lower()
+    return TOOL_DISPLAY_NAMES.get(name, name.capitalize())
+
+
+def tool_short_name(tool):
+    name = (tool or "claude").lower()
+    return TOOL_SHORT_NAMES.get(name, name.capitalize())
 
 
 def get_sessions():
     """Returns sessions sorted: active (idle/running/stale) first, then
     finished, each group most-recently-updated first."""
-    if not STATUS_DIR.exists():
-        return []
-
     sessions = []
-    for path in STATUS_DIR.glob("*.json"):
-        if path.name.startswith("_"):
-            continue
-        session = _load_one(path)
-        if session is not None:
-            sessions.append(session)
+    if STATUS_DIR.exists():
+        for path in STATUS_DIR.glob("*.json"):
+            if path.name.startswith("_"):
+                continue
+            session = _load_one(path)
+            if session is not None:
+                sessions.append(session)
+
+    sessions.extend(_opencode_sessions())
 
     def sort_key(session):
         group = 0 if session.status in ACTIVE_STATUSES else 1

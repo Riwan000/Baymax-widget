@@ -12,3 +12,7 @@ companion/outputs/
 companion/data/*.json
 !companion/data/config.example.json
 companion/data/telegram_pairing_code.txt
+ideas/
+*.db.bak*
+review/
+demo/

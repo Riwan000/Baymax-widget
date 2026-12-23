@@ -1,7 +1,7 @@
 QWidget#root {
-    background-color: rgba(6, 26, 20, 248);
-    border: 1px solid rgba(0, 168, 107, 180);
-    border-radius: 14px;
+    background-color: rgba(6, 26, 20, 246);
+    border: 1px solid rgba(0, 168, 107, 55);
+    border-radius: 8px;
 }
 
 QFrame#header {
@@ -9,98 +9,106 @@ QFrame#header {
 }
 
 QLabel#titleLabel {
-    color: #ffffff;
+    color: #f0fdf4;
     font-size: 13px;
-    font-weight: 700;
+    font-weight: 600;
 }
 
 QLabel#countLabel {
-    color: #5eead4;
+    color: #7fbaa1;
     font-size: 11px;
     padding-left: 4px;
-    font-weight: 600;
+    font-weight: 500;
 }
 
 QPushButton#hideButton {
     background: transparent;
-    color: #5eead4;
+    color: #7fbaa1;
     border: none;
     font-size: 13px;
     padding: 2px 8px;
-    border-radius: 6px;
+    border-radius: 5px;
 }
 QPushButton#hideButton:hover {
-    background-color: rgba(0, 168, 107, 40);
-    color: #ffffff;
+    background-color: rgba(0, 168, 107, 36);
+    color: #f0fdf4;
 }
 
 QPushButton#collapseButton {
     background: transparent;
-    color: #5eead4;
+    color: #7fbaa1;
     border: none;
     font-size: 11px;
     padding: 2px 6px;
-    border-radius: 6px;
+    border-radius: 5px;
 }
 QPushButton#collapseButton:hover {
-    background-color: rgba(0, 168, 107, 40);
-    color: #ffffff;
+    background-color: rgba(0, 168, 107, 36);
+    color: #f0fdf4;
 }
 
 QPushButton#openrouterBadge,
-QPushButton#claudeQuotaBadge {
-    background-color: rgba(0, 168, 107, 45);
-    border: 1px solid rgba(0, 168, 107, 100);
-    border-radius: 9px;
-    color: #5eead4;
+QPushButton#aicreditsBadge,
+QPushButton#claudeQuotaBadge,
+QPushButton#antigravityQuotaBadge {
+    background-color: rgba(0, 168, 107, 22);
+    border: 1px solid rgba(0, 168, 107, 60);
+    border-radius: 5px;
+    color: #d1fae5;
     font-size: 11px;
-    font-weight: 700;
+    font-weight: 600;
     padding: 2px 7px;
     margin-right: 4px;
 }
 QPushButton#openrouterBadge:hover,
-QPushButton#claudeQuotaBadge:hover {
-    background-color: rgba(0, 168, 107, 90);
-    border: 1px solid rgba(0, 168, 107, 180);
+QPushButton#aicreditsBadge:hover,
+QPushButton#claudeQuotaBadge:hover,
+QPushButton#antigravityQuotaBadge:hover {
+    background-color: rgba(0, 168, 107, 48);
+    border: 1px solid rgba(0, 168, 107, 115);
     color: #ffffff;
 }
 QPushButton#openrouterBadge[tier="warn"],
-QPushButton#claudeQuotaBadge[tier="warn"] {
-    background-color: rgba(250, 204, 21, 40);
-    border: 1px solid rgba(250, 204, 21, 100);
+QPushButton#aicreditsBadge[tier="warn"],
+QPushButton#claudeQuotaBadge[tier="warn"],
+QPushButton#antigravityQuotaBadge[tier="warn"] {
+    background-color: rgba(245, 158, 11, 38);
+    border: 1px solid rgba(245, 158, 11, 115);
     color: #fde047;
 }
 QPushButton#openrouterBadge[tier="critical"],
-QPushButton#claudeQuotaBadge[tier="critical"] {
-    background-color: rgba(239, 68, 68, 50);
-    border: 1px solid rgba(239, 68, 68, 110);
+QPushButton#aicreditsBadge[tier="critical"],
+QPushButton#claudeQuotaBadge[tier="critical"],
+QPushButton#antigravityQuotaBadge[tier="critical"] {
+    background-color: rgba(239, 68, 68, 45);
+    border: 1px solid rgba(239, 68, 68, 130);
     color: #fca5a5;
 }
 
 QFrame#sessionRow {
-    background-color: rgba(13, 46, 35, 160);
-    border: 1px solid rgba(0, 168, 107, 60);
-    border-radius: 10px;
+    background-color: rgba(8, 51, 41, 195);
+    border: 1px solid rgba(255, 255, 255, 22);
+    border-radius: 6px;
 }
 QFrame#sessionRow:hover {
-    background-color: rgba(13, 46, 35, 230);
-    border: 1px solid rgba(0, 168, 107, 140);
+    background-color: rgba(13, 66, 52, 215);
+    border: 1px solid rgba(0, 168, 107, 95);
 }
 QFrame#sessionRow[status="permission"] {
-    background-color: rgba(22, 65, 50, 220);
-    border: 1px solid rgba(239, 68, 68, 180);
+    background-color: rgba(69, 10, 10, 140);
+    border: 1px solid rgba(239, 68, 68, 165);
 }
 QFrame#sessionRow[status="permission"]:hover {
-    background-color: rgba(22, 65, 50, 250);
-    border: 1px solid rgba(239, 68, 68, 220);
+    background-color: rgba(88, 16, 16, 175);
+    border: 1px solid rgba(239, 68, 68, 215);
 }
 
 QFrame#accentBar {
     border-radius: 2px;
 }
 QFrame#accentBar[status="running"] { background-color: #00a86b; }
-QFrame#accentBar[status="idle"] { background-color: #38bdf8; }
-QFrame#accentBar[status="finished"] { background-color: #00a86b; }
+QFrame#accentBar[status="idle"] { background-color: #2c6b55; }
+QFrame#accentBar[status="finished"] { background-color: #009158; }
 QFrame#accentBar[status="stale"] { background-color: #f59e0b; }
 QFrame#accentBar[status="permission"][blink="on"] { background-color: #ef4444; }
 QFrame#accentBar[status="permission"][blink="off"] { background-color: #7f1d1d; }
@@ -109,22 +117,22 @@ QLabel#statusDot {
     border-radius: 4px;
 }
 QLabel#statusDot[status="running"] { background-color: #00a86b; }
-QLabel#statusDot[status="idle"] { background-color: #38bdf8; }
-QLabel#statusDot[status="finished"] { background-color: #00a86b; }
+QLabel#statusDot[status="idle"] { background-color: #2c6b55; }
+QLabel#statusDot[status="finished"] { background-color: #009158; }
 QLabel#statusDot[status="stale"] { background-color: #f59e0b; }
 QLabel#statusDot[status="permission"][blink="on"] { background-color: #ef4444; }
 QLabel#statusDot[status="permission"][blink="off"] { background-color: #7f1d1d; }
 
 QLabel#projectLabel {
-    color: #ffffff;
+    color: #f0fdf4;
     font-size: 13px;
-    font-weight: 700;
+    font-weight: 600;
 }
 
 QLabel#personalityLabel {
-    color: #5eead4;
+    color: #7fbaa1;
     font-size: 11px;
-    font-weight: 600;
+    font-weight: 500;
     padding-left: 4px;
 }
 
@@ -134,74 +142,78 @@ QLabel#taskLabel {
 }
 
 QLabel#timeLabel {
-    color: #5eead4;
+    color: #7fbaa1;
     font-size: 10px;
 }
 
 QLabel#tokenLabel,
 QLabel#contextLabel,
+QLabel#sessionTotalLabel,
 QLabel#modelLabel {
-    color: #ffffff;
+    color: #a7f3d0;
     font-size: 10px;
-    font-weight: 700;
-    background-color: rgba(0, 168, 107, 50);
-    border: 1px solid rgba(0, 168, 107, 80);
-    border-radius: 7px;
-    padding: 2px 7px;
+    font-weight: 600;
+    background-color: rgba(0, 168, 107, 20);
+    border: 1px solid rgba(0, 168, 107, 55);
+    border-radius: 5px;
+    padding: 2px 6px;
 }
 QLabel#tokenLabel[tokenTier="warn"],
-QLabel#contextLabel[tokenTier="warn"] {
+QLabel#contextLabel[tokenTier="warn"],
+QLabel#sessionTotalLabel[tokenTier="warn"] {
     color: #fde047;
-    background-color: rgba(250, 204, 21, 40);
-    border: 1px solid rgba(250, 204, 21, 90);
+    background-color: rgba(245, 158, 11, 38);
+    border: 1px solid rgba(245, 158, 11, 110);
 }
 QLabel#tokenLabel[tokenTier="high"],
-QLabel#contextLabel[tokenTier="high"] {
+QLabel#contextLabel[tokenTier="high"],
+QLabel#sessionTotalLabel[tokenTier="high"] {
     color: #fdba74;
-    background-color: rgba(249, 115, 22, 40);
-    border: 1px solid rgba(249, 115, 22, 90);
+    background-color: rgba(234, 88, 12, 38);
+    border: 1px solid rgba(234, 88, 12, 110);
 }
 QLabel#tokenLabel[tokenTier="critical"],
-QLabel#contextLabel[tokenTier="critical"] {
+QLabel#contextLabel[tokenTier="critical"],
+QLabel#sessionTotalLabel[tokenTier="critical"] {
     color: #fca5a5;
-    background-color: rgba(239, 68, 68, 50);
-    border: 1px solid rgba(239, 68, 68, 100);
+    background-color: rgba(239, 68, 68, 45);
+    border: 1px solid rgba(239, 68, 68, 125);
 }
 
 QPushButton#recentHeader {
     background: transparent;
     border: none;
-    color: #5eead4;
+    color: #7fbaa1;
     font-size: 11px;
     font-weight: 600;
     text-align: left;
     padding: 2px 4px;
 }
 QPushButton#recentHeader:hover {
-    color: #ffffff;
+    color: #f0fdf4;
 }
 
 QFrame#recentRow {
-    background-color: rgba(13, 46, 35, 110);
-    border: 1px solid rgba(0, 168, 107, 40);
-    border-radius: 8px;
+    background-color: rgba(8, 51, 41, 175);
+    border: 1px solid rgba(255, 255, 255, 20);
+    border-radius: 6px;
 }
 QFrame#recentRow:hover {
-    background-color: rgba(13, 46, 35, 220);
-    border: 1px solid rgba(0, 168, 107, 140);
+    background-color: rgba(13, 66, 52, 205);
+    border: 1px solid rgba(0, 168, 107, 95);
 }
 QLabel#recentName {
     color: #d1fae5;
     font-size: 12px;
-    font-weight: 600;
+    font-weight: 500;
 }
 QLabel#recentTime {
-    color: #5eead4;
+    color: #7fbaa1;
     font-size: 10px;
 }
 
 QLabel#emptyLabel {
-    color: #5eead4;
+    color: #7fbaa1;
     font-size: 12px;
 }
 
@@ -218,12 +230,12 @@ QScrollArea > QWidget > QWidget {
 
 QScrollBar:vertical {
     background: transparent;
-    width: 8px;
+    width: 6px;
     margin: 0;
 }
 QScrollBar::handle:vertical {
-    background: rgba(0, 168, 107, 80);
-    border-radius: 4px;
+    background: rgba(0, 168, 107, 75);
+    border-radius: 3px;
     min-height: 24px;
 }
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
@@ -234,4 +246,156 @@ QSizeGrip {
     background: transparent;
     width: 12px;
     height: 12px;
+}
+
+/* --- To-do list ---------------------------------------------------------- */
+
+QFrame#todoRow {
+    background-color: rgba(8, 51, 41, 195);
+    border: 1px solid rgba(255, 255, 255, 22);
+    border-radius: 6px;
+}
+QFrame#todoRow:hover {
+    background-color: rgba(13, 66, 52, 215);
+    border: 1px solid rgba(0, 168, 107, 95);
+}
+QFrame#todoRow[mustWin="true"] {
+    background-color: rgba(13, 66, 52, 220);
+    border: 1px solid rgba(0, 168, 107, 145);
+}
+
+QLabel#todoTitle {
+    color: #d1fae5;
+    font-size: 12px;
+    font-weight: 500;
+}
+QLabel#todoBadge {
+    color: #7fbaa1;
+    font-size: 10px;
+}
+
+QPushButton#todoCheck, QPushButton#todoStar, QPushButton#todoDrop {
+    background: transparent;
+    border: none;
+    color: #7fbaa1;
+    font-size: 12px;
+    border-radius: 4px;
+}
+QPushButton#todoCheck:hover, QPushButton#todoStar:hover, QPushButton#todoDrop:hover {
+    background-color: rgba(0, 168, 107, 36);
+    color: #f0fdf4;
+}
+QPushButton#todoStar {
+    color: #a7f3d0;
+    font-size: 13px;
+}
+QPushButton#todoDrop:hover {
+    color: #fca5a5;
+    background-color: rgba(239, 68, 68, 50);
+}
+
+QPushButton#todoAdd {
+    background-color: rgba(0, 168, 107, 24);
+    border: 1px solid rgba(0, 168, 107, 65);
+    border-radius: 5px;
+    color: #d1fae5;
+    font-size: 11px;
+    font-weight: 600;
+    padding: 2px 8px;
+    margin-right: 4px;
+}
+QPushButton#todoAdd:hover {
+    background-color: rgba(0, 168, 107, 52);
+    border: 1px solid rgba(0, 168, 107, 120);
+    color: #ffffff;
+}
+
+/* --- Screen Assistant command bar ---------------------------------------- */
+
+/* The prompt is a frame, not a bare QLineEdit, because the border has to wrap
+   the icon buttons too - that is what makes them read as inside the field.
+   QLineEdit has no "focus-within", so the frame carries a "focused" property
+   toggled by an event filter in ui/skydive_bar.py. */
+QFrame#skydivePromptFrame {
+    background-color: rgba(8, 51, 41, 210);
+    border: 1px solid rgba(0, 168, 107, 70);
+    border-radius: 7px;
+    min-height: 30px;
+}
+QFrame#skydivePromptFrame[focused="true"] {
+    border: 1px solid rgba(0, 168, 107, 155);
+}
+
+QLineEdit#skydivePrompt {
+    background: transparent;
+    border: none;
+    color: #f0fdf4;
+    font-size: 12px;
+    padding: 0 2px;
+}
+QLineEdit#skydivePrompt:focus {
+    border: none;
+}
+
+QFrame#skydivePromptFrame QPushButton {
+    background: transparent;
+    border: none;
+    border-radius: 5px;
+}
+QFrame#skydivePromptFrame QPushButton:hover {
+    background-color: rgba(0, 168, 107, 48);
+}
+QFrame#skydivePromptFrame QPushButton:pressed {
+    background-color: rgba(0, 168, 107, 90);
+}
+QFrame#skydivePromptFrame QPushButton[listening="true"],
+QFrame#skydivePromptFrame QPushButton[steering="true"] {
+    background-color: rgba(245, 158, 11, 42);
+}
+QFrame#skydivePromptFrame QPushButton[fieldIcon="stop"]:hover {
+    background-color: rgba(239, 68, 68, 85);
+}
+
+QPushButton#skydiveCancelBtn {
+    background-color: rgba(239, 68, 68, 45);
+    border: 1px solid rgba(239, 68, 68, 135);
+    border-radius: 6px;
+    color: #fca5a5;
+    font-size: 11px;
+    font-weight: 600;
+    padding: 4px 10px;
+}
+QPushButton#skydiveStopBtn:hover,
+QPushButton#skydiveCancelBtn:hover {
+    background-color: rgba(239, 68, 68, 85);
+    color: #ffffff;
+}
+
+QLabel#skydiveStatus {
+    color: #7fbaa1;
+    font-size: 11px;
+}
+
+QFrame#skydiveConfirmBox {
+    background-color: rgba(69, 10, 10, 135);
+    border: 1px solid rgba(239, 68, 68, 160);
+    border-radius: 6px;
+}
+QLabel#skydiveConfirmLabel {
+    color: #fecaca;
+    font-size: 11px;
+    font-weight: 600;
+}
+QPushButton#skydiveApproveBtn {
+    background-color: rgba(0, 168, 107, 45);
+    border: 1px solid rgba(0, 168, 107, 140);
+    border-radius: 6px;
+    color: #ecfdf5;
+    font-size: 11px;
+    font-weight: 600;
+    padding: 4px 10px;
+}
+QPushButton#skydiveApproveBtn:hover {
+    background-color: rgba(0, 168, 107, 85);
+    color: #ffffff;
 }

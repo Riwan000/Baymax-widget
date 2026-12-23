@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="rafiq-token" content="__RAFIQ_TOKEN__">
+<title>Rafiq World</title>
+<link rel="stylesheet" href="/world/world.css">
+<link rel="stylesheet" href="/world/panel.css">
+<link rel="stylesheet" href="/world/approval.css">
+<script type="module" src="/world/main.js"></script>
+</head>
+<body>
+<div id="view"></div>
+<div id="labels"></div>
+<header>
+  <h1>Rafiq World</h1>
+  <span id="summary"></span>
+  <span role="status"><button id="blocked" type="button" title="Show it" hidden></button></span>
+  <button id="overview" type="button" title="Show every building (Esc)">Overview</button>
+  <button id="toggle" type="button" aria-controls="panel" aria-expanded="true">Hide agents</button>
+</header>
+<aside id="panel" aria-label="Agents"></aside>
+<div id="notice" role="status" hidden></div>
+</body>
+</html>

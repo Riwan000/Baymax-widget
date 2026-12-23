@@ -1,5 +1,5 @@
 """Tests for permission_delivery.py, the single approval path shared by the
-popup, game window, Mission Control dashboard and Telegram bot."""
+popup, Mission Control dashboard and Telegram bot."""
 
 import json
 from pathlib import Path
@@ -31,6 +31,23 @@ def make_session(**overrides):
     return status_store.Session(**fields)
 
 
+def test_text_the_hooks_cut_is_recognised(status_dir, monkeypatch):
+    assert pd.HOOK_ALERT_LIMIT_CHARS == ws.MAX_ALERT_FULL_CHARS == ags.MAX_ALERT_FULL_CHARS
+    assert not pd.is_request_text_cut(make_session(alert_full="Bash: ls"))
+    assert not pd.is_request_text_cut(make_session(alert_full="x" * 1999, alert="x…"))
+    assert pd.is_request_text_cut(make_session(alert_full="x" * 2000))
+    assert pd.is_request_text_cut(make_session(alert="only the short form…"))
+
+    # The real Antigravity hook shortens long commands and marks it.
+    monkeypatch.setattr(ags, "_wait_for_perm_response", lambda *a: written.append(status_store.get_sessions()[0]) or "deny")
+    monkeypatch.setattr(ags, "respond", lambda *a: None)
+    written = []
+    path, record = ags.load_or_create("s1", "C:/widget", time.time(), 0)
+    ags._handle_gated_tool(path, record, "s1", "run_command", {"CommandLine": "echo hi " * 40 + "&& del x"})
+    assert "del x" not in written[0].alert_full
+    assert pd.is_request_text_cut(written[0])
+
+
 @pytest.fixture
 def status_dir(tmp_path, monkeypatch):
     directory = tmp_path / "widget-status"
@@ -47,6 +64,7 @@ def write_record(status_dir, **fields):
         "project": "widget",
         "tool": "claude",
         "shellPid": 4242,
+        "alertFull": "Bash: ls",
         "updatedAt": time.time(),
     }
     record.update(fields)
@@ -294,6 +312,7 @@ def test_qt_relay_returns_result_on_gui_thread(monkeypatch):
 
 
 def test_popup_card_reenables_buttons_after_failed_delivery(monkeypatch):
+    from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication
 
     import ui.permission_popup as popup
@@ -302,7 +321,11 @@ def test_popup_card_reenables_buttons_after_failed_delivery(monkeypatch):
     captured = []
     monkeypatch.setattr(popup, "deliver_in_background",
                         lambda session, token, on_done: captured.append((token, on_done)))
-    card = popup.PermissionCard(make_session(alert_choices=["allow", "deny"], perm_request_id=REQUEST_ID))
+    card = popup.PermissionCard(
+        make_session(alert_full="Bash: ls", alert_choices=["allow", "deny"], perm_request_id=REQUEST_ID)
+    )
+    card.show()  # offscreen platform; an unseen request can't be approved
+    QTest.qWait(30)
     card._on_choice("allow")
     assert captured[0][0] == "allow"
     assert not any(b.isEnabled() for b in card._buttons)
@@ -353,11 +376,11 @@ def test_popup_rebuilds_card_when_prompt_turns_terminal_only(status_dir, monkeyp
 
 
 class TestResponsePathConfinement:
-    @pytest.mark.parametrize("session_id", ["../evil", r"..\evil", "a/b", "C:x", "", "a b", "x" * 300])
+    @pytest.mark.parametrize("session_id", ["../evil", r"..\evil", "a/b", "C:x", "", "a b", "x" * 300, "abc\n"])
     def test_rejects_unsafe_session_ids(self, status_dir, session_id):
         assert pd.response_path(session_id, "a" * 32) is None
 
-    @pytest.mark.parametrize("request_id", ["", "../x", "ABCDEF0123456789", "short", "g" * 32])
+    @pytest.mark.parametrize("request_id", ["", "../x", "ABCDEF0123456789", "short", "g" * 32, "a" * 32 + "\n"])
     def test_rejects_unsafe_request_ids(self, status_dir, request_id):
         assert pd.response_path("s1", request_id) is None
 
@@ -369,13 +392,13 @@ class TestResponsePathConfinement:
     def test_crafted_record_writes_nothing_outside(self, status_dir):
         # The file name is innocent; the sessionId inside it is the attack.
         (status_dir / "crafted.json").write_text(json.dumps({
-            "sessionId": "../../pwn", "status": "permission", "tool": "antigravity",
+            "sessionId": "../../pwn", "status": "permission", "tool": "antigravity", "alertFull": "Bash: ls",
             "alertChoices": ["allow", "deny"], "permRequestId": "a" * 32,
             "updatedAt": time.time(),
         }), encoding="utf-8")
         session = status_store.get_sessions()[0]
         result = pd.deliver(session, "allow")
-        assert not result.ok
+        assert not result.ok and "unsafe" in result.detail
         assert not list(status_dir.parent.rglob("_perm_response_*"))
         # Where "../../pwn" would have landed (non-recursive: siblings belong
         # to other tests).

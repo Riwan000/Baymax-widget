@@ -1,4 +1,4 @@
-"""Baymax developer health, circadian sleep, and ergonomics module."""
+"""Rafiq developer health, circadian sleep, and ergonomics module."""
 
 from companion.health.sensor import (
     CircadianTracker,

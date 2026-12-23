@@ -1,4 +1,4 @@
-"""Interactive verification CLI for Baymax Phase 1.
+"""Interactive verification CLI for Rafiq Phase 1.
 
 Runs self-diagnostics:
 1. Framework & Developer DNA Scan
@@ -16,7 +16,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
 from companion.brain import llm, memory
-from companion.brain.graph import baymax_graph
+from companion.brain.graph import rafiq_graph
 from companion.scanner import dev_dna
 
 
@@ -50,10 +50,10 @@ def test_ollama_connectivity():
 
 
 def test_conversational_persona():
-    print_banner("3. Testing Baymax Conversational Persona")
-    print("User: 'Hello Baymax! Who are you and how can you help me?'\n")
+    print_banner("3. Testing Rafiq Conversational Persona")
+    print("User: 'Hello Rafiq! Who are you and how can you help me?'\n")
     state = {
-        "user_message": "Hello Baymax! Who are you and how can you help me?",
+        "user_message": "Hello Rafiq! Who are you and how can you help me?",
         "task_type": "chat",
         "error_context": None,
         "fatigue_score": None,
@@ -61,8 +61,8 @@ def test_conversational_persona():
         "response": "",
         "deactivated": False,
     }
-    result = baymax_graph.invoke(state)
-    print(f"Baymax:\n{result['response']}\n")
+    result = rafiq_graph.invoke(state)
+    print(f"Rafiq:\n{result['response']}\n")
     assert len(result["response"]) > 20, "Response should not be empty!"
     print(">> Conversational Persona: PASSED")
 
@@ -77,7 +77,7 @@ def test_code_doctor():
     """
     print(f"Feeding Error Traceback:\n{sample_error}\n")
     state = {
-        "user_message": "Baymax, what is wrong with this import?",
+        "user_message": "Rafiq, what is wrong with this import?",
         "task_type": "code",
         "error_context": sample_error,
         "fatigue_score": None,
@@ -85,8 +85,8 @@ def test_code_doctor():
         "response": "",
         "deactivated": False,
     }
-    result = baymax_graph.invoke(state)
-    print(f"Baymax (Code Doctor):\n{result['response']}\n")
+    result = rafiq_graph.invoke(state)
+    print(f"Rafiq (Code Doctor):\n{result['response']}\n")
     assert len(result["response"]) > 20
     print(">> Code Doctor: PASSED")
 
@@ -103,17 +103,17 @@ def test_healthcare_check():
         "response": "",
         "deactivated": False,
     }
-    result = baymax_graph.invoke(state)
-    print(f"Baymax (Healthcare Companion):\n{result['response']}\n")
+    result = rafiq_graph.invoke(state)
+    print(f"Rafiq (Healthcare Companion):\n{result['response']}\n")
     assert len(result["response"]) > 20
     print(">> Healthcare Check: PASSED")
 
 
 def test_deactivation_protocol():
     print_banner("6. Testing Deactivation Protocol ('I am satisfied with my care')")
-    print("User: 'Thank you Baymax, I am satisfied with my care.'\n")
+    print("User: 'Thank you Rafiq, I am satisfied with my care.'\n")
     state = {
-        "user_message": "Thank you Baymax, I am satisfied with my care.",
+        "user_message": "Thank you Rafiq, I am satisfied with my care.",
         "task_type": "chat",
         "error_context": None,
         "fatigue_score": None,
@@ -121,15 +121,15 @@ def test_deactivation_protocol():
         "response": "",
         "deactivated": False,
     }
-    result = baymax_graph.invoke(state)
-    print(f"Baymax: {result['response']}")
+    result = rafiq_graph.invoke(state)
+    print(f"Rafiq: {result['response']}")
     print(f"Deactivated Flag: {result.get('deactivated')}")
-    assert result.get("deactivated") is True, "Baymax should be deactivated!"
+    assert result.get("deactivated") is True, "Rafiq should be deactivated!"
     print(">> Deactivation Protocol: PASSED")
 
 
 def main():
-    print_banner("BAYMAX PHASE 1 VERIFICATION SUITE")
+    print_banner("RAFIQ PHASE 1 VERIFICATION SUITE")
     test_framework_scanner()
 
     if not test_ollama_connectivity():
@@ -140,7 +140,7 @@ def main():
     test_healthcare_check()
     test_deactivation_protocol()
 
-    print_banner("ALL PHASE 1 CHECKS PASSED! BAYMAX'S BRAIN IS FULLY OPERATIONAL.")
+    print_banner("ALL PHASE 1 CHECKS PASSED! RAFIQ'S BRAIN IS FULLY OPERATIONAL.")
 
 
 if __name__ == "__main__":

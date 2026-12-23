@@ -1,4 +1,4 @@
-"""Entry point to launch Baymax Telegram Companion daemon.
+"""Entry point to launch Rafiq Telegram Companion daemon.
 
 Run from PowerShell:
     .venv\\Scripts\\python.exe companion\\run_telegram.py
@@ -21,12 +21,12 @@ from companion.telegram_bridge.watcher import SessionWatcher
 def prompt_for_token():
     """Friendly wizard to configure Telegram bot token if not set."""
     print("\n" + "=" * 65)
-    print("  BAYMAX TELEGRAM COMPANION — FIRST-TIME SETUP")
+    print("  RAFIQ TELEGRAM COMPANION — FIRST-TIME SETUP")
     print("=" * 65)
-    print("To connect Baymax to your phone via Telegram:")
+    print("To connect Rafiq to your phone via Telegram:")
     print("1. Open Telegram on your phone or desktop.")
     print("2. Search for '@BotFather' and message him: /newbot")
-    print("3. Give your bot a name (e.g. 'My Baymax Companion') and username.")
+    print("3. Give your bot a name (e.g. 'My Rafiq Companion') and username.")
     print("4. BotFather will give you an API Token (e.g. 7123456789:AAH...)")
     print("-" * 65)
 
@@ -50,7 +50,7 @@ async def main_async(token, allowed_user_id):
 
     bot_info = await app.bot.get_me()
     print("\n" + "=" * 65)
-    print(f"  BAYMAX TELEGRAM BOT IS ONLINE: @{bot_info.username}")
+    print(f"  RAFIQ TELEGRAM BOT IS ONLINE: @{bot_info.username}")
     print(f"  Local Brain: Ollama (llama3.1:8b)")
     print(f"  Session Watcher: Monitoring ~/.claude/widget-status/")
     if allowed_user_id:
@@ -86,14 +86,14 @@ async def main_async(token, allowed_user_id):
 
             await asyncio.sleep(2)
     except (KeyboardInterrupt, asyncio.CancelledError):
-        print("\nStopping Baymax Telegram daemon...")
+        print("\nStopping Rafiq Telegram daemon...")
     finally:
         if watcher_task:
             watcher_task.cancel()
         await app.updater.stop()
         await app.stop()
         await app.shutdown()
-        print("Baymax Telegram daemon stopped. Goodbye! 💤")
+        print("Rafiq Telegram daemon stopped. Goodbye! 💤")
 
 
 def main():
