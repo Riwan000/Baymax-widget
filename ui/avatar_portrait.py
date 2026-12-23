@@ -1,4 +1,10 @@
-"""Renders the AvatarWindow's own drawing into an offscreen pixmap.
+"""Rafiq's head as a pixmap, for the app icon and the two headers.
+
+The head is ui/assets/rafiq_head.png, rendered from the same Blender model as
+the widget's frames (rafiq-3d/render_head.py), with the eyes enlarged because at
+16px his normal ones blur into a single bar. Without that file - the same case
+in which the widget itself draws him in 2D - the 2D drawing is replayed instead,
+which is what the rest of this module does.
 
 The app icon has to be the Rafiq the user actually sees, not a re-drawn
 lookalike: two drawings of the same character drift apart the first time either
@@ -17,6 +23,13 @@ grey pixels under the screen while the head is the one part that still reads,
 and the head alone fills its square instead of being a small figure floating in
 a mostly empty one, which is what a taskbar button needs.
 """
+
+import logging
+from pathlib import Path
+
+logger = logging.getLogger(__name__)
+
+HEAD_ART_PATH = Path(__file__).resolve().parent / "assets" / "rafiq_head.png"
 
 # Bounds of the whole avatar in character units, measured from the painted
 # offscreen image: x -12.1..11.7, feet at y +2.1, crown at y -26.3. The bounds
@@ -43,6 +56,20 @@ _HEAD_BOTTOM = -12.0
 _MARGIN_FRAC = 0.07
 
 
+def _head_art_pixmap(size):
+    """The 3D head scaled to `size`, or None when the file is missing or damaged."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QImage, QPixmap
+
+    image = QImage(str(HEAD_ART_PATH))
+    if image.isNull():
+        logger.warning("%s is missing or unreadable; drawing the 2D head", HEAD_ART_PATH.name)
+        return None
+    return QPixmap.fromImage(
+        image.scaled(size, size, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+    )
+
+
 def _render_avatar_pixmap(size, state="waddling", frame=0, direction=1, head_only=True):
     """Draws the avatar's normal form into a transparent square QPixmap.
 
@@ -57,6 +84,11 @@ def _render_avatar_pixmap(size, state="waddling", frame=0, direction=1, head_onl
     body; the full-body framing is kept for anything that wants the character
     standing (it is what an icon-less context, like a store listing, would use).
     """
+    if head_only:
+        art = _head_art_pixmap(size)
+        if art is not None:
+            return art
+
     from PySide6.QtCore import QRectF, Qt
     from PySide6.QtGui import QPainter, QPainterPath, QPixmap
     from PySide6.QtWidgets import QApplication

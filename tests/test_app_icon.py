@@ -88,6 +88,22 @@ class TestIcoFileGeometry:
         assert icon_module.ensure_icon() == target
         assert target.read_bytes() == before
 
+    def test_new_head_artwork_rebuilds_the_icon(self, icon_module, tmp_path, monkeypatch):
+        from ui import avatar_portrait
+
+        target = tmp_path / "rafiq.ico"
+        monkeypatch.setattr(icon_module, "ICON_PATH", target)
+        monkeypatch.setattr(icon_module, "HEAD_FACE_PATH", tmp_path / "head.png")
+        icon_module.ensure_icon(force=True)
+        built = target.read_bytes()
+        target.write_bytes(built + b"stale")
+        art_time = avatar_portrait.HEAD_ART_PATH.stat().st_mtime
+        os.utime(target, (art_time - 10, art_time - 10))
+
+        icon_module.ensure_icon()
+
+        assert target.read_bytes() == built
+
     def test_truncated_file_is_rebuilt(self, icon_module, tmp_path, monkeypatch):
         target = tmp_path / "rafiq.ico"
         monkeypatch.setattr(icon_module, "ICON_PATH", target)
@@ -210,6 +226,27 @@ class TestHeadFacePng:
         assert face.read_bytes() == b"old"
 
 
+class TestHeadArtwork:
+    def test_missing_artwork_falls_back_to_the_2d_head(self, icon_module, tmp_path, monkeypatch):
+        from ui import avatar_portrait
+
+        art = avatar_portrait._render_avatar_pixmap(64).toImage()
+        monkeypatch.setattr(avatar_portrait, "HEAD_ART_PATH", tmp_path / "missing.png")
+        drawn = avatar_portrait._render_avatar_pixmap(64).toImage()
+        assert (drawn.width(), drawn.height()) == (64, 64)
+        assert drawn.pixelColor(32, 20).alpha() > 0
+        assert drawn != art
+
+
+@pytest.fixture(params=["artwork", "2d"])
+def head_source(request, tmp_path, monkeypatch):
+    if request.param == "2d":
+        from ui import avatar_portrait
+
+        monkeypatch.setattr(avatar_portrait, "HEAD_ART_PATH", tmp_path / "missing.png")
+
+
+@pytest.mark.usefixtures("head_source")
 class TestHeadOnlyCrop:
     """The icon shows the head alone.
 

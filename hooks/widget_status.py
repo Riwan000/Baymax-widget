@@ -53,6 +53,7 @@ WIDGET_DIR = Path(__file__).resolve().parent.parent
 WIDGET_PYTHONW = WIDGET_DIR / ".venv" / "Scripts" / "pythonw.exe"
 WIDGET_APP = WIDGET_DIR / "app.py"
 HISTORY_CSV_PATH = WIDGET_DIR / "history.csv"
+NO_SPAWN_ENV = "WIDGET_NO_SPAWN"
 
 try:
     if str(WIDGET_DIR) not in sys.path:
@@ -423,7 +424,13 @@ def spawn_widget():
     outlives the hook (which Claude Code kills shortly after it returns).
     Safe to call on every SessionStart even if the widget is already
     running: its own single-instance lock (app.py) makes a redundant launch
-    a harmless no-op."""
+    a harmless no-op.
+
+    That lock lives under the home folder, so a hook run against a throwaway
+    HOME gets a lock of its own and leaves a stray widget (and a second Rafiq)
+    on the real desktop. NO_SPAWN_ENV is how such runs opt out."""
+    if os.environ.get(NO_SPAWN_ENV):
+        return
     if not WIDGET_PYTHONW.exists() or not WIDGET_APP.exists():
         return
     subprocess.Popen(
