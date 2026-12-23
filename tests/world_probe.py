@@ -49,8 +49,8 @@ def fake_world(count, live):
             {
                 "id": f"s{i}-{n}", "host": HOSTS[(i + n) % len(HOSTS)], "model": "opus",
                 "state": state if n == 0 else STATES[(i + n) % len(STATES)], "tool": "",
-                "tokens": 0, "contextWindow": 0, "startedAt": now + n, "updatedAt": now,
-                "canApprove": False, "canFocus": False,
+                "tokens": 0, "contextWindow": 84_000, "startedAt": now + n, "updatedAt": now,
+                "canApprove": False, "canFocus": n == 0,
             }
             for n in range(CREWS[i % len(CREWS)])
         ]
@@ -59,7 +59,7 @@ def fake_world(count, live):
             "type": "default", "typeSource": "default",
             "stage": {**world_model.pick_stage(i % 9 + 1, None), "source": "harness"},
             "tokens": {"lifetime": 4_321_000 // (i + 1), "today": 0, "approximate": True},
-            "slot": i, "state": state, "lastUsedAt": now - i,
+            "slot": i, "state": world_model._summary_state(crew), "lastUsedAt": now - i,
             "sessions": crew,
         })
     return {"generatedAt": now, "projects": projects}

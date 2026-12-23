@@ -61,7 +61,7 @@ export function createLabels(container) {
     label.height = label.root.offsetHeight + 2;
   }
 
-  function update({ places, heads, hiddenAt, camera, width, height, picked }) {
+  function update({ places, heads, hiddenAt, camera, width, height, covered, picked }) {
     const where = new Map(places.map(([project, spot]) => [project.id, spot]));
     for (const [id, label] of labels) {
       if (!where.has(id)) {
@@ -81,7 +81,7 @@ export function createLabels(container) {
       point.copy(where.get(project.id)).project(camera);
       const x = (point.x * 0.5 + 0.5) * width;
       const y = (-point.y * 0.5 + 0.5) * height - label.height / 2;
-      if (point.z < 1 && x > 0 && x < width && y > 0 && y < height) {
+      if (point.z < 1 && x > 0 && x < width - covered && y > 0 && y < height) {
         boxes.push({ id: project.id, x, y, width: label.width, height: label.height });
       }
     }

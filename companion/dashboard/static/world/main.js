@@ -1,17 +1,22 @@
 // Starts the World page: polls the model, and draws only when it is worth it.
 import * as THREE from "./three.module.js";
+import { createApi } from "./api.js";
+import { createApproval } from "./approval.js";
 import { createCamera } from "./camera.js";
 import { createLabels } from "./labels.js";
+import { firstBlocked, sessionToOpen } from "./panel-state.js";
+import { createPanel } from "./panel.js";
 import { createScene } from "./scene.js";
 import { frameRate, summarize } from "./state.js";
 
 const POLL_MS = 2000;
-const POLL_TIMEOUT_MS = 8000;
-const RELOAD_GAP_MS = 15000;
 const MAX_STEP = 0.1;
+const PLAZA_CENTER = new THREE.Vector3(0, 0, 0);
+// Below this the panel would leave too little of the world, so it starts hidden.
+const PANEL_MIN_WINDOW = 760;
 
 const $ = id => document.getElementById(id);
-const token = document.querySelector('meta[name="rafiq-token"]').content;
+const call = createApi(document.querySelector('meta[name="rafiq-token"]').content);
 const motion = matchMedia("(prefers-reduced-motion: reduce)");
 
 const LOST_GRAPHICS = "The graphics driver restarted. If the world doesn't come back, close this window and open it again.";
@@ -49,6 +54,7 @@ function start(renderer) {
   const world = createScene(renderer);
   const labels = createLabels($("labels"));
   let hovered = null;
+  let urgent = null;
   let selected = null;
   let lastFrame = 0;
   let pending = 0;
@@ -75,18 +81,48 @@ function start(renderer) {
       wake();
     },
     onClick(x, y) {
-      selected = pickAt(x, y);
-      if (selected) rig.flyTo(world.buildings.get(selected).center);
-      wake();
+      const project = pickAt(x, y);
+      if (project) select(project, sessionToOpen(world.projects.get(project)));
+      else deselect();
     },
   });
 
-  function overview() {
+  const approval = createApproval({ call, onSettled: () => poll() });
+  const panel = createPanel($("panel"), { call, approval, onSelect: select });
+
+  function select(project, session) {
+    selected = project;
+    // Sessions outside any project stand on the plaza, which has no building.
+    rig.flyTo(world.buildings.get(project)?.center ?? PLAZA_CENTER);
+    panel.select(project);
+    if (session) panel.open(session);
+    else panel.close();
+    wake();
+  }
+
+  function deselect() {
     selected = null;
+    panel.select(null);
+    panel.close();
+    wake();
+  }
+
+  function overview() {
+    deselect();
     rig.goHome();
   }
 
-  const frameWorld = snap => rig.frame(world.landmarks(), $("panel")?.offsetWidth ?? 0, { snap });
+  // Zero while it is hidden.
+  const panelWidth = () => $("panel").offsetWidth;
+  const frameWorld = snap => rig.frame(world.landmarks(), panelWidth(), { snap });
+
+  function showPanel(shown) {
+    $("panel").hidden = !shown;
+    $("toggle").textContent = shown ? "Hide agents" : "Show agents";
+    $("toggle").setAttribute("aria-expanded", String(shown));
+    frameWorld(false);
+    wake();
+  }
 
   function resize() {
     screen.resize(view.clientWidth, view.clientHeight);
@@ -113,7 +149,7 @@ function start(renderer) {
     if (!contextLost) screen.show();
     stats.labels = labels.update({
       places: world.labelled(), heads: world.workers.heads(), hiddenAt: world.workers.hiddenAt, camera: rig.camera,
-      width: view.clientWidth, height: view.clientHeight, picked: new Set([hovered, selected]),
+      width: view.clientWidth, height: view.clientHeight, covered: panelWidth(), picked: new Set([hovered, selected]),
     });
     stats.frames += 1;
     // With nothing moving the loop ends; the next poll or gesture restarts it.
@@ -127,20 +163,13 @@ function start(renderer) {
     $("blocked").hidden = blocked === 0;
     const first = world.projects.size === 0;
     if (world.apply(model)) frameWorld(first);
-    if (selected && !world.projects.has(selected)) selected = null;
+    panel.update(model);
+    urgent = firstBlocked(model.projects);
+    if (selected && !model.projects.some(p => p.id === selected)) deselect();
     // Polls keep succeeding while the picture is gone, and must not hide why.
     if (contextLost) notice(LOST_GRAPHICS);
     else notice(projects ? "" : "No projects yet. Start a coding session and its building will appear here.");
     wake();
-  }
-
-  function reloadForNewToken() {
-    // The server restarted with a new token, and only a fresh page carries it.
-    // Spaced out, so a server that keeps refusing can't cause a reload loop.
-    const last = Number(sessionStorage.getItem("reloadedAt") || 0);
-    if (Date.now() - last < RELOAD_GAP_MS) return;
-    sessionStorage.setItem("reloadedAt", String(Date.now()));
-    location.reload();
   }
 
   let timer = 0;
@@ -150,18 +179,16 @@ function start(renderer) {
     if (document.hidden || polling) return;
     polling = true;
     try {
-      const response = await fetch("/api/world", {
-        headers: { "X-Rafiq-Token": token }, signal: AbortSignal.timeout(POLL_TIMEOUT_MS),
-      });
-      if (response.status === 401) reloadForNewToken();
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      const model = await response.json();
-      stats.polls += 1;
-      show(model);
-    } catch {
-      // The last known world stays up, but must not pass for a live one.
-      notice("Lost contact with Rafiq. Showing the last known state…");
+      const { ok, data } = await call("/api/world");
+      if (ok) {
+        stats.polls += 1;
+        show(data);
+      } else {
+        // The last known world stays up, but must not pass for a live one.
+        notice("Lost contact with Rafiq. Showing the last known state…");
+      }
     } finally {
+      // Even if drawing it failed: one bad model must not stop the polling.
       polling = false;
       timer = setTimeout(poll, POLL_MS);
     }
@@ -179,6 +206,12 @@ function start(renderer) {
     wake();
   });
   $("overview").addEventListener("click", overview);
+  $("toggle").addEventListener("click", () => showPanel($("panel").hidden));
+  $("blocked").addEventListener("click", () => {
+    if (!urgent) return;
+    if ($("panel").hidden) showPanel(true);
+    select(urgent.project, urgent.session);
+  });
   addEventListener("keydown", event => {
     if (event.key === "Escape") overview();
   });
@@ -210,6 +243,7 @@ function start(renderer) {
   };
 
   resize();
+  if (view.clientWidth < PANEL_MIN_WINDOW) showPanel(false);
   poll();
 }
 
