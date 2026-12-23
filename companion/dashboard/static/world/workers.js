@@ -150,18 +150,42 @@ export function createWorkers(scene) {
 
   // --- Every frame ---
 
-  // One worker of a building moves at a time, those leaving first: the aisle
-  // is one robot wide, and a newcomer may be waiting for a leaver's spot.
+  // Whoever stands in the column a worker is assigned to, on their way out or
+  // to another spot.
+  const occupantOf = (crew, worker) => [...crew.workers.values()].find(other =>
+    other !== worker && !isAt(other.walker, DOOR) && Math.abs(other.walker.x - SPOT_X[worker.spot]) < 1);
+
+  // Lower goes first. One waiting for approval must not queue behind the rest,
+  // and neither must whoever is standing in its spot.
+  function urgency(worker, blockedSpots) {
+    if (worker.session.state === "permission" || (worker.leaving && blockedSpots.has(worker.spot))) return 0;
+    if (worker.leaving) return 1;
+    // Not on show yet, so before those that only change places.
+    return isAt(worker.walker, DOOR) ? 2 : 3;
+  }
+
+  // One worker of a building moves at a time: the aisle is one robot wide.
   function direct(crew) {
+    const isFree = worker => worker.leaving || !occupantOf(crew, worker);
     const mover = crew.workers.get(crew.mover);
-    if (mover && !isAt(mover.walker, homeFor(mover))) {
-      if (!isHeadingFor(mover.walker, homeFor(mover))) goTo(mover.walker, homeFor(mover));
-      return;
+    if (mover) {
+      // Its spot can change under way, to one that isn't free yet. Then it
+      // waits inside.
+      const goal = isFree(mover) ? homeFor(mover) : DOOR;
+      if (!isAt(mover.walker, goal)) {
+        if (!isHeadingFor(mover.walker, goal)) goTo(mover.walker, goal);
+        return;
+      }
     }
     const waiting = [...crew.workers].filter(([, worker]) => !isAt(worker.walker, homeFor(worker)));
-    const [id, worker] = waiting.find(([, w]) => w.leaving) ?? waiting[0] ?? [null, null];
+    const blockedSpots = new Set(
+      waiting.filter(([, w]) => w.session.state === "permission").map(([, w]) => w.spot));
+    const ready = waiting.filter(([, worker]) => isFree(worker));
+    // Two that must swap places are never free; one of them steps inside.
+    const [id, worker] = (ready.length ? ready : waiting)
+      .sort(([, a], [, b]) => urgency(a, blockedSpots) - urgency(b, blockedSpots))[0] ?? [null, null];
     crew.mover = id;
-    if (worker) goTo(worker.walker, homeFor(worker));
+    if (worker) goTo(worker.walker, isFree(worker) ? homeFor(worker) : DOOR);
   }
 
   function moveWorker(crew, id, worker, dt, calm) {

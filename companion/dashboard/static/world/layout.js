@@ -8,7 +8,7 @@ export const FACING = 0.55;
 // next door. Rows are far enough apart that a tall building doesn't hide the
 // workers of the one behind it.
 export const COLUMN_GAP = 8.6;
-export const ROW_GAP = 11;
+export const ROW_GAP = 12;
 const WORLD_MARGIN = 7;
 const EMPTY_WORLD_RADIUS = 18;
 
@@ -57,6 +57,8 @@ const LABEL_MOVES = [0, -0.45, 0.45]
   .flatMap(x => [0, -0.6, -1.1, -1.6, 0.8].map(y => ({ x, y })))
   .sort((a, b) => Math.hypot(a.x, a.y) - Math.hypot(b.x, b.y));
 
+const ROOM_TO_SPARE = 1.3;
+
 const overlaps = (a, b) =>
   Math.abs(a.x - b.x) < (a.width + b.width) / 2 && Math.abs(a.y - b.y) < (a.height + b.height) / 2;
 
@@ -65,7 +67,8 @@ const overlaps = (a, b) =>
 // never covers another label, and covers as little as it can of `keepClear`
 // (the workers, each with a `weight`). Returns Map(id -> { x, y, move }); a label
 // that isn't in it has no room. `previous` is the last result: a label stays
-// where it was unless somewhere else is better, or it would flicker about.
+// where it was unless somewhere else is better, or it would flicker about. It
+// goes back to its own place only once that is clear with room to spare.
 export function placeLabels(boxes, keepClear = [], previous = new Map()) {
   const placed = [];
   const spots = new Map();
@@ -73,7 +76,9 @@ export function placeLabels(boxes, keepClear = [], previous = new Map()) {
     let best = null;
     let least = Infinity;
     const last = previous.get(box.id)?.move;
-    for (const move of last ? [last, ...LABEL_MOVES] : LABEL_MOVES) {
+    const roomy = { ...box, width: box.width * ROOM_TO_SPARE, height: box.height * ROOM_TO_SPARE };
+    const staysMoved = last && [...placed, ...keepClear].some(other => overlaps(roomy, other));
+    for (const move of staysMoved ? [last, ...LABEL_MOVES] : LABEL_MOVES) {
       const spot = { ...box, x: box.x + move.x * box.width, y: box.y + move.y * box.height, move };
       if (placed.some(other => overlaps(spot, other))) continue;
       const harm = keepClear.reduce((sum, other) => sum + (overlaps(spot, other) ? other.weight : 0), 0);

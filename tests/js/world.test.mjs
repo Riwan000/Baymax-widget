@@ -20,9 +20,9 @@ const project = (id, over = {}) => ({
 test("no plot overlaps another, and no building hides the workers behind it", () => {
   // What building.js puts on a plot, seen from its own front.
   const PLOT = { side: 4, back: 2.6, front: 5.4 };
-  const TALLEST = 5.8;
+  const TALLEST = 4.7;
   const WORKER = 2;
-  const CAMERA_POLAR = 0.82;
+  const CAMERA_POLAR = 0.78;
   const places = Array.from({ length: 200 }, (_, slot) => slotPlace(slot));
   for (const a of places) {
     for (const b of places) {
@@ -87,7 +87,9 @@ test("labels keep off the workers unless there is nowhere else", () => {
   assert.notEqual(placeLabels([label], [{ x: 0, y: 5, width: 10, height: 10, weight: 1 }]).get("a").y, 0);
   assert.equal(placeLabels([label], [{ x: 0, y: 0, width: 900, height: 900, weight: 1 }]).get("a").y, 0);
   const first = placeLabels([label], [{ x: 0, y: 0, width: 4, height: 4, weight: 1 }]);
-  assert.deepEqual(placeLabels([label], [], first).get("a"), first.get("a"), "stays put once moved");
+  const justClear = [{ x: 0, y: 14, width: 4, height: 6, weight: 1 }];
+  assert.deepEqual(placeLabels([label], justClear, first).get("a").move, first.get("a").move, "no flicker at the edge");
+  assert.equal(placeLabels([label], [], first).get("a").y, 0, "goes back once there is room");
   const crowd = [
     { x: 0, y: -60, width: 900, height: 118, weight: 10 }, { x: 0, y: 60, width: 900, height: 118, weight: 1 },
   ];

@@ -221,7 +221,8 @@ export function createBuilding(project, place) {
   const { id: stage, progress } = project.stage;
   const accent = TYPE_ACCENT[project.type] ?? TYPE_ACCENT.default;
   const seed = seedOf(project.id);
-  const floors = 3 + Math.floor(seed * 3);
+  // Four at most: a fifth floor hid the workers of the building behind.
+  const floors = 2 + Math.floor(seed * 3);
   const top = PLINTH + floors * FLOOR;
   const parts = new Parts();
   const group = new THREE.Group();

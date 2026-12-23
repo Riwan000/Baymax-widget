@@ -56,6 +56,45 @@ test("sessions starting and ending together never walk through each other", () =
   assert.ok(bots().every(bot => SPOT_X.includes(bot.position.x) && bot.position.z === DOCK_Z));
 });
 
+test("a session waiting for approval is not kept behind the queue", () => {
+  const { workers, bots, run } = world();
+  workers.sync([project(...["s1", "s2", "s3", "s4"].map(id => session(id)))], { arrived: true });
+  run(1);
+  const before = new Set(bots());
+  const next = [session("s5"), session("s6"), session("s7"), session("s8", "permission")];
+  workers.sync([project(...next)], { arrived: false });
+  let shownAfter = null;
+  let seconds = 0;
+  // The only one labels must keep off at all costs, so the weight tells it apart.
+  const { low } = workers.heads().find(head => head.weight > 1);
+  const isBlocked = bot => !before.has(bot) && bot.getWorldPosition(new THREE.Vector3()).setY(low.y).distanceTo(low) < 0.1;
+  run(30, all => {
+    seconds += FRAME;
+    assertApart(all);
+    if (shownAfter === null && all.some(isBlocked)) shownAfter = seconds;
+  });
+  assert.ok(shownAfter < 5, `came out after ${shownAfter}s`);
+  assert.equal(bots().length, 4);
+});
+
+test("any order of starts, ends and returns settles without two in one place", () => {
+  let seed = 7;
+  const random = n => (seed = (seed * 16807) % 2147483647) % n;
+  const states = ["running", "idle", "permission", "thinking"];
+  for (let round = 0; round < 60; round++) {
+    const { workers, bots, run } = world();
+    let live = [];
+    for (let step = 0; step < 6; step++) {
+      live = ["s1", "s2", "s3", "s4", "s5", "s6"].filter(() => random(2)).map(id => session(id, states[random(4)]));
+      workers.sync([project(...live)], { arrived: false });
+      run(0.5 + random(20) / 10, assertApart);
+    }
+    run(25, assertApart);
+    assert.equal(bots().length, Math.min(4, live.length));
+    assert.ok(bots().every(bot => SPOT_X.includes(bot.position.x)), "someone never arrived");
+  }
+});
+
 test("the last worker of a project that disappears walks off instead of vanishing", () => {
   const { workers, bots, run } = world();
   workers.sync([project(session("s1", "permission"))], { arrived: true });
