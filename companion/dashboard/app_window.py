@@ -16,6 +16,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import threading
 import time
 import urllib.request
 
@@ -44,7 +45,7 @@ OLD_DEFAULT_FLAGS = "--disable-gpu-compositing --disable-features=CalculateNativ
 if sys.platform == "win32" and os.environ.get(FLAGS_VARIABLE, OLD_DEFAULT_FLAGS) == OLD_DEFAULT_FLAGS:
     os.environ[FLAGS_VARIABLE] = "--disable-features=CalculateNativeWinOcclusion"
 
-from PySide6.QtCore import QLockFile, QSettings, Qt, QTimer, QUrl
+from PySide6.QtCore import QLockFile, QSettings, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QIcon
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtQuickWidgets import QQuickWidget
@@ -53,6 +54,7 @@ from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import QApplication, QMainWindow, QStackedWidget
 
 import status_store
+from permission_delivery import is_remotely_answerable
 from companion.dashboard.server import SOURCE_HASH, get_port
 from companion.dashboard.icon import (
     MISSION_CONTROL_APP_ID,
@@ -112,64 +114,102 @@ def ensure_server(port):
         time.sleep(0.1)
 
 
-OFFLINE_HTML = """<html><title>Workspace Console</title><body style="background:#061a14;color:#7fbaa1;font-family:Segoe UI,sans-serif;
+PLACEHOLDER_HTML = """<html><title>Workspace Console</title><body style="background:#061a14;color:#7fbaa1;font-family:Segoe UI,sans-serif;
 display:flex;align-items:center;justify-content:center;height:100vh;margin:0">
-<div style="text-align:center"><h2 style="color:#f0fdf4;font-weight:600">Connecting to local service…</h2>
-<p>Workspace Console API on port {port} is not reachable yet. Retrying automatically.</p>{back}</div></body></html>"""
+<div style="text-align:center;max-width:520px;line-height:1.5">
+<h2 style="color:#f0fdf4;font-weight:600">{title}</h2>{body}</div></body></html>"""
+
+OFFLINE_HTML = PLACEHOLDER_HTML.replace("{title}", "Connecting…").replace(
+    "{body}", "<p>Rafiq isn't answering yet. Retrying automatically.</p>{back}"
+)
 
 # On every page but the Console: without it, a World that can't load would leave
 # no way back to a Console that works.
 BACK_HTML = '<p><a href="rafiq://console" style="color:#5eead4">← Console</a></p>'
 
-# Shown instead of the dashboard when the daemon on the port is running older
-# code than this window. Deliberately not auto-retried: only quitting the widget
-# changes it, and a page that silently swaps itself out when that happens would
-# hide the one action the user has to take.
-STALE_HTML = """<html><title>Workspace Console</title><body style="background:#061a14;color:#7fbaa1;font-family:Segoe UI,sans-serif;
-display:flex;align-items:center;justify-content:center;height:100vh;margin:0">
-<div style="text-align:center;max-width:520px"><h2 style="color:#f0fdf4;font-weight:600">Service restart required</h2>
-<p style="line-height:1.5">The background service running on port {port} predates the current Workspace Console
-build and lacks the required API endpoints.</p>
-<p style="margin-top:20px"><a href="rafiq://restart" style="display:inline-block;padding:9px 18px;
-background:#00a86b;color:#f0fdf4;font-weight:600;text-decoration:none;border-radius:6px">
-Restart Service &amp; Reload</a></p>
-<p style="line-height:1.5;font-size:13px;margin-top:16px">Alternatively, right-click the system tray icon → <b>Quit</b>,
-then launch the monitor again.</p></div></body></html>"""
+UPDATING_HTML = PLACEHOLDER_HTML.format(
+    title="Updating Rafiq…", body="<p>This takes a few seconds.</p>"
+)
+WAITING_HTML = PLACEHOLDER_HTML.format(
+    title="Updating Rafiq…",
+    body="<p>A permission request is waiting for an answer. "
+    "The update continues once it is answered or expires.</p>",
+)
+# The only one that asks for anything, and only after the automatic restart
+# has failed: retrying that by itself could kill and start the widget forever.
+UPDATE_FAILED_HTML = PLACEHOLDER_HTML.format(
+    title="Rafiq couldn't update itself",
+    body='''<p style="margin-top:20px"><a href="rafiq://restart" style="display:inline-block;padding:9px 18px;
+background:#00a86b;color:#f0fdf4;font-weight:600;text-decoration:none;border-radius:6px">Try again</a></p>
+<p style="font-size:13px;margin-top:16px">If that doesn't help, right-click the tray icon → <b>Quit</b>,
+then start Rafiq again.</p>''',
+)
+
+RESTART_WAIT_SECONDS = 30
+PENDING_CHECK_MS = 1000
+# Past the hooks' own 120s limit nobody is listening for the answer any more. A
+# hook that crashed leaves its request on disk, and must not block updates.
+MAX_PENDING_WAIT_SECONDS = 130
+
+
+def permission_is_pending():
+    """Whether a hook may be waiting for an answer the widget has to deliver."""
+    return any(is_remotely_answerable(s) for s in status_store.get_sessions())
+
+
+def port_owner(port):
+    """Pid of the process listening on the loopback port, or 0."""
+    result = subprocess.run(
+        ["netstat", "-ano", "-p", "TCP"], capture_output=True, text=True, errors="replace",
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), timeout=10,
+    )
+    for line in result.stdout.splitlines():
+        parts = line.split()
+        # A listener is told by its empty remote end: the state is translated.
+        if len(parts) >= 5 and parts[1] == f"127.0.0.1:{port}" and parts[2] == "0.0.0.0:0":
+            return int(parts[-1]) if parts[-1].isdigit() else 0
+    return 0
+
+
+def stop_stale_daemon(port):
+    """Ends the widget serving the port. True if the port is free afterwards."""
+    info = QLockFile(str(status_store.STATUS_DIR / "_widget.lock")).getLockInfo()
+    pid = info[0] if info and isinstance(info[0], int) else 0
+    # Both have to agree: this runs without anyone clicking, and the pid in a
+    # lock left by a crash can belong to any program by now.
+    if pid <= 0 or pid == os.getpid() or pid != port_owner(port):
+        return not server_alive(port)
+    # Not /T: a Console opened from the tray is a child of the widget, so
+    # ending the whole tree closed the very window that asked for this.
+    subprocess.run(
+        ["taskkill", "/PID", str(pid), "/F"], capture_output=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), timeout=10,
+    )
+    for _ in range(25):
+        if not server_alive(port, timeout=0.2):
+            return True
+        time.sleep(0.1)
+    return False
 
 
 def restart_stale_daemon(port):
-    """Terminates the stale widget daemon holding _widget.lock and launches a fresh one."""
-    lock_path = status_store.STATUS_DIR / "_widget.lock"
-    lock = QLockFile(str(lock_path))
-    info = lock.getLockInfo()
-    pid = info[0] if info and isinstance(info[0], int) else 0
-    if pid > 0 and pid != os.getpid():
-        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-        subprocess.run(
-            ["taskkill", "/PID", str(pid), "/T", "/F"],
-            capture_output=True,
-            creationflags=flags,
-            timeout=5,
-        )
-        for _ in range(25):
-            if not server_alive(port, timeout=0.2):
-                break
-            time.sleep(0.1)
-
-    app_py = PROJECT_ROOT / "app.py"
-    if app_py.exists():
-        exe = sys.executable
-        if sys.platform == "win32" and exe.lower().endswith("python.exe"):
-            pythonw = Path(exe).with_name("pythonw.exe")
-            if pythonw.exists():
-                exe = str(pythonw)
-        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "DETACHED_PROCESS", 0)
-        subprocess.Popen([exe, str(app_py)], cwd=str(PROJECT_ROOT), creationflags=flags)
-        for _ in range(50):
-            if server_alive(port, timeout=0.2):
-                return True
-            time.sleep(0.1)
-    return server_alive(port, timeout=0.3)
+    """Replaces an outdated widget with one running this code. True only when
+    the new one answers and really is current."""
+    if not stop_stale_daemon(port):
+        return False
+    exe = Path(sys.executable)
+    pythonw = exe.with_name("pythonw.exe")
+    if exe.name.lower() == "python.exe" and pythonw.exists():
+        exe = pythonw
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "DETACHED_PROCESS", 0)
+    subprocess.Popen([str(exe), str(PROJECT_ROOT / "app.py")], cwd=str(PROJECT_ROOT), creationflags=flags)
+    deadline = time.monotonic() + RESTART_WAIT_SECONDS
+    while time.monotonic() < deadline:
+        info = probe_server(port, timeout=0.3)
+        if info is not None:
+            return info.get("source") == SOURCE_HASH
+        time.sleep(0.2)
+    return False
 
 
 class _MissionControlPage(QWebEnginePage):
@@ -182,7 +222,7 @@ class _MissionControlPage(QWebEnginePage):
         # already loaded by an older build can still post it, and a rejected
         # click would look like the restart button is broken.
         if url.scheme() in ("rafiq", "baymax") and url.host() == "restart":
-            QTimer.singleShot(0, self._window.restart_daemon_and_reload)
+            QTimer.singleShot(0, self._window.update_service)
             return False
         if url.scheme() == "rafiq" and url.host() in PAGE_PATHS:
             name = url.host()
@@ -196,7 +236,6 @@ class PageView(QWebEngineView):
 
     def __init__(self, window, port, path):
         super().__init__(window)
-        self._port = port
         self._url = QUrl(f"http://127.0.0.1:{port}{path}")
         self.setPage(_MissionControlPage(window, self))
         self.page().setBackgroundColor(QColor(NIGHT))
@@ -226,16 +265,18 @@ class PageView(QWebEngineView):
         if not self.page().isLoading():
             self.open()
 
-    def show_stale(self):
-        self._show_placeholder(STALE_HTML)
+    def show_notice(self, html):
+        # Or a retry from before would put the outdated page over the notice.
+        self._retry.stop()
+        self._show_placeholder(html)
 
     def show_offline(self):
-        self._show_placeholder(OFFLINE_HTML)
+        back = "" if self._url.path() == PAGE_PATHS["console"] else BACK_HTML
+        self._show_placeholder(OFFLINE_HTML.format(back=back))
 
     def _show_placeholder(self, html):
         self._is_placeholder = True
-        back = "" if self._url.path() == PAGE_PATHS["console"] else BACK_HTML
-        self.setHtml(html.format(port=self._port, back=back), self._url)
+        self.setHtml(html, self._url)
 
     def _on_loading_changed(self, info):
         self._paint_backing()
@@ -254,6 +295,7 @@ class MissionControlWindow(QMainWindow):
     the hidden World sees that it is hidden and stops drawing."""
 
     TITLE = "Workspace Console"
+    _restart_done = Signal(bool)
 
     def __init__(self, port, stale=False):
         super().__init__()
@@ -265,9 +307,13 @@ class MissionControlWindow(QMainWindow):
         self._stack = QStackedWidget(self)
         self.setCentralWidget(self._stack)
         self._views = {}
+        # What every page shows instead of itself while the service is replaced.
+        self._notice = None
+        self._is_updating = False
+        self._restart_done.connect(self._on_restart_done)
         console = self._add_page("console")
         if stale:
-            console.show_stale()
+            self.update_service()
         else:
             console.open()
 
@@ -293,7 +339,10 @@ class MissionControlWindow(QMainWindow):
         view = self._views.get(name)
         if view is None:
             view = self._add_page(name)
-            view.open()
+            if self._notice:
+                view.show_notice(self._notice)
+            else:
+                view.open()
         self._stack.setCurrentWidget(view)
         self._show_title()
         # Or the page doesn't get the keyboard until it is clicked.
@@ -311,11 +360,46 @@ class MissionControlWindow(QMainWindow):
         super().showEvent(event)
         self._apply_taskbar_identity()
 
-    def restart_daemon_and_reload(self):
+    def _show_notice(self, html):
+        if html == self._notice:
+            return
+        self._notice = html
         for view in self._views.values():
-            view.show_offline()
-        QApplication.processEvents()
-        restart_stale_daemon(self.port)
+            view.show_notice(html)
+
+    def update_service(self):
+        """Replaces the outdated widget, then loads the pages from the new one."""
+        if self._is_updating:
+            return
+        self._is_updating = True
+        self._pending_deadline = time.monotonic() + MAX_PENDING_WAIT_SECONDS
+        self._restart_when_idle()
+
+    def _restart_when_idle(self):
+        # The widget delivers the answer to a permission request, so ending it
+        # now would throw away a click on Approve.
+        if permission_is_pending() and time.monotonic() < self._pending_deadline:
+            self._show_notice(WAITING_HTML)
+            QTimer.singleShot(PENDING_CHECK_MS, self._restart_when_idle)
+            return
+        self._show_notice(UPDATING_HTML)
+        # Not on this thread: it takes seconds, and the window would hang.
+        threading.Thread(target=self._restart_in_background, daemon=True).start()
+
+    def _restart_in_background(self):
+        try:
+            is_current = restart_stale_daemon(self.port)
+        except (OSError, subprocess.SubprocessError) as error:
+            print(f"Rafiq could not be restarted: {error}", file=sys.stderr)
+            is_current = False
+        self._restart_done.emit(is_current)
+
+    def _on_restart_done(self, is_current):
+        self._is_updating = False
+        if not is_current:
+            self._show_notice(UPDATE_FAILED_HTML)
+            return
+        self._notice = None
         for view in self._views.values():
             view.open()
 

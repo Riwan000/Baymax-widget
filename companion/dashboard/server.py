@@ -113,9 +113,16 @@ def load_world_files(folder):
     return files
 
 
+def _without_crlf(data):
+    # The same commit has CRLF or LF files depending on how it was checked out
+    # or copied. Hashed as they are, identical code looked out of date.
+    return data.replace(b"\r\n", b"\n")
+
+
 def compute_source_hash(index_html, world_files):
-    digest = hashlib.sha1(Path(__file__).read_bytes() + index_html.encode("utf-8"))
+    digest = hashlib.sha1(_without_crlf(Path(__file__).read_bytes() + index_html.encode("utf-8")))
     for name, data in sorted(world_files.items()):
+        data = _without_crlf(data)
         # The length keeps names and contents from running into each other, so
         # moving bytes from one file to the next still changes the hash.
         digest.update(f"\0{name}\0{len(data)}\0".encode("utf-8"))

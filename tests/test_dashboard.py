@@ -678,6 +678,43 @@ def test_app_window_flags_a_daemon_running_older_code(monkeypatch):
     assert app_window.server_is_stale(TEST_PORT) is True
 
 
+@pytest.mark.parametrize("lock_pid, owner, is_killed", [(4242, 4242, True), (4242, 77, False), (0, 0, False)])
+def test_only_the_widget_that_owns_the_port_is_stopped(monkeypatch, lock_pid, owner, is_killed):
+    from companion.dashboard import app_window
+
+    commands = []
+
+    class Lock:
+        def __init__(self, path):
+            pass
+
+        def getLockInfo(self):
+            return (lock_pid, "host", "pythonw")
+
+    monkeypatch.setattr(app_window, "QLockFile", Lock)
+    monkeypatch.setattr(app_window, "port_owner", lambda port: owner)
+    monkeypatch.setattr(app_window, "server_alive", lambda port, timeout=0.6: not commands)
+    monkeypatch.setattr(app_window.subprocess, "run", lambda args, **kwargs: commands.append(args))
+
+    assert app_window.stop_stale_daemon(TEST_PORT) is is_killed
+    # Without /T: it would end a Console opened from the tray along with it.
+    assert commands == ([["taskkill", "/PID", "4242", "/F"]] if is_killed else [])
+
+
+def test_port_owner_finds_the_listening_process():
+    import os
+    import socket
+
+    from companion.dashboard import app_window
+
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        port = listener.getsockname()[1]
+        listener.listen()
+        assert app_window.port_owner(port) == os.getpid()
+    assert app_window.port_owner(port) == 0
+
+
 # --- Rafiq World: page, assets and data --------------------------------------
 
 WORLD_TEST_FILES = {
@@ -838,6 +875,11 @@ def test_source_hash_changes_with_any_world_file(tmp_path):
     (folder / "renamed.js").unlink()
     seen.append(current())
     assert len(set(seen)) == len(seen)
+
+
+def test_line_endings_do_not_make_the_same_code_look_outdated():
+    unix = server_module.compute_source_hash("a\nb", {"main.js": b"x\ny\n"})
+    assert server_module.compute_source_hash("a\r\nb", {"main.js": b"x\r\ny\r\n"}) == unix
 
 
 def test_running_daemon_reports_the_hash_that_includes_world_files():

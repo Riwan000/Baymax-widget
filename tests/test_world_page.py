@@ -101,14 +101,67 @@ def test_the_world_opens_inside_the_console_window():
     ]
 
 
-def test_restarting_the_service_reloads_both_pages():
+UPDATE_SETUP = (
+    "import time\n"
+    "a.permission_is_pending = lambda: False\n"
+    "def wait():\n"
+    "    end = time.time() + 10\n"
+    "    while window._is_updating and time.time() < end: app.processEvents()\n"
+)
+
+
+def test_updating_the_service_reloads_both_pages():
     lines = in_a_window(
-        "a.restart_stale_daemon = lambda port: opened.append('restarted')\n"
+        UPDATE_SETUP + "a.restart_stale_daemon = lambda port: opened.append('restarted') or True\n"
         "window.show_page('world')\n"
-        "window.restart_daemon_and_reload()\n"
+        "window.update_service()\n"
+        "wait()\n"
+        "print(opened, window._notice)"
+    )
+    assert lines[0] == "['/', '/world', 'restarted', '/', '/world'] None"
+
+
+def test_an_outdated_service_is_replaced_without_a_click():
+    lines = in_a_window(
+        UPDATE_SETUP + "a.restart_stale_daemon = lambda port: opened.append('restarted') or True\n"
+        "opened.clear()\n"
+        "window = a.MissionControlWindow(1, stale=True)\n"
+        "wait()\n"
         "print(opened)"
     )
-    assert lines[0] == "['/', '/world', 'restarted', '/', '/world']"
+    assert lines[0] == "['restarted', '/']"
+
+
+def test_a_failed_update_is_shown_and_not_repeated():
+    lines = in_a_window(
+        UPDATE_SETUP + "def fail(port): opened.append('restarted'); raise OSError('no')\n"
+        "a.restart_stale_daemon = fail\n"
+        "window.update_service()\n"
+        "wait()\n"
+        "window.show_page('world')\n"
+        "print(opened, window._notice == a.UPDATE_FAILED_HTML)"
+    )
+    assert lines[0] == "['/', 'restarted'] True"
+
+
+def test_an_update_waits_for_a_pending_permission_request():
+    lines = in_a_window(
+        UPDATE_SETUP + "a.PENDING_CHECK_MS = 10\n"
+        "answers = [True, True, False]\n"
+        "a.permission_is_pending = lambda: answers.pop(0)\n"
+        "a.restart_stale_daemon = lambda port: opened.append(len(answers)) or True\n"
+        "window.update_service()\n"
+        "print(opened, window._notice == a.WAITING_HTML)\n"
+        "wait()\n"
+        "print(opened)\n"
+        "a.permission_is_pending = lambda: True\n"
+        "a.MAX_PENDING_WAIT_SECONDS = 0\n"
+        "window.update_service()\n"
+        "wait()\n"
+        "print(opened)"
+    )
+    # The last one: a request left behind by a crashed hook doesn't block forever.
+    assert lines[:3] == ["['/'] True", "['/', 0, '/']", "['/', 0, '/', 0, '/']"]
 
 
 def test_the_links_between_the_pages_stay_in_the_window():
