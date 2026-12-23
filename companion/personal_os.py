@@ -14,6 +14,7 @@ import json
 from pathlib import Path
 import re
 
+from companion import project_location
 from companion.brain import memory
 
 MAX_ACTIVE_PROJECTS = 3
@@ -368,17 +369,43 @@ def get_daily_plan(date_str=None, db_path=None):
 # --- Read-only Engineer Harness Reader -------------------------------------
 
 
+# state file path -> (mtime_ns, size, parsed state). World asks for every
+# project's stage every 2s, and the last good answer covers a read that lands
+# while the harness is rewriting the file.
+_harness_state_cache = {}
+
+
+def _load_harness_state(state_path):
+    """(state or None, is_current) for one harness state file."""
+    cached = _harness_state_cache.get(state_path)
+    try:
+        stat = state_path.stat()
+        if cached and cached[:2] == (stat.st_mtime_ns, stat.st_size):
+            return cached[2], True
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+        if not isinstance(state, dict):
+            raise ValueError("harness state is not an object")
+    except (OSError, ValueError):
+        return (cached[2], False) if cached else (None, False)
+    _harness_state_cache[state_path] = (stat.st_mtime_ns, stat.st_size, state)
+    return state, True
+
+
 def read_harness_stage(repo_path):
     """Reads engineer-harness stage metadata strictly read-only.
 
     Follows Rafiq World's rule: never write to .engineer-harness.json or
     state.json, and degrade cleanly to None when absent or unreadable.
-    """
+    `source` is "harness", "stale" (last known answer, file now unreadable) or
+    "marker_only" (managed, but no state found).
+
+    The state is not in the project folder: for a git project the harness keeps
+    it in the shared git dir. Looking only beside the marker, as this first
+    did, found no stage for any real project."""
     raw = str(repo_path or "").strip()
     if not raw:
         return None
-    root = Path(raw)
-    marker = root / ".engineer-harness.json"
+    marker = Path(raw) / project_location.HARNESS_MARKER
     if not marker.is_file():
         return None
 
@@ -387,18 +414,11 @@ def read_harness_stage(repo_path):
     except Exception:
         return None
 
-    # Check common local state locations without importing or running the harness.
-    candidates = [root / "state.json", root / ".engineer-harness" / "state.json"]
-    state_data = None
-    for candidate in candidates:
-        if candidate.is_file():
-            try:
-                state_data = json.loads(candidate.read_text(encoding="utf-8"))
-                break
-            except Exception:
-                continue
-
-    if not isinstance(state_data, dict):
+    state_dir = project_location.harness_state_dir(raw)
+    state_data, is_current = (
+        _load_harness_state(state_dir / "state.json") if state_dir else (None, False)
+    )
+    if state_data is None:
         return {
             "managed": True,
             "stage_id": None,
@@ -419,7 +439,7 @@ def read_harness_stage(repo_path):
         "slug": HARNESS_STAGE_SLUGS.get(stage_int, ""),
         "profile": state_data.get("profile") or "",
         "stage_started_at": state_data.get("stageStartedAt") or "",
-        "source": "harness",
+        "source": "harness" if is_current else "stale",
     }
 
 

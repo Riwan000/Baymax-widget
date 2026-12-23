@@ -136,7 +136,8 @@ def test_normalize_repo_path_and_readonly_harness_stage(tmp_path):
     assert personal_os.read_harness_stage(str(repo)) is None
 
     (repo / ".engineer-harness.json").write_text(json.dumps({"profile": "full"}), encoding="utf-8")
-    (repo / "state.json").write_text(
+    (repo / ".engineer-harness").mkdir()
+    (repo / ".engineer-harness" / "state.json").write_text(
         json.dumps({"currentStage": 7, "profile": "full", "stageStartedAt": "2026-12-20T10:00:00Z"}),
         encoding="utf-8",
     )
