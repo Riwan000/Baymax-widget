@@ -1,4 +1,4 @@
-"""Baymax permission popup — shows all pending permission sessions as stacked
+"""Rafiq permission popup — shows all pending permission sessions as stacked
 cards so the user can respond to Claude Code / Antigravity permission prompts
 directly from the desktop widget without switching to the terminal.
 
@@ -40,13 +40,14 @@ from PySide6.QtWidgets import (
 
 import permission_delivery
 import status_store
+from ui.icons import make_icon
 from ui.permission_relay import deliver_in_background
 
 FAILURE_MESSAGES = {
-    permission_delivery.STATUS_EXPIRED: "Claude Code stopped waiting - answer in the terminal.",
-    permission_delivery.STATUS_TERMINAL_ONLY: "This one can only be answered in the terminal.",
+    permission_delivery.STATUS_EXPIRED: "Request expired — respond in the terminal.",
+    permission_delivery.STATUS_TERMINAL_ONLY: "This prompt requires response in the terminal.",
 }
-TERMINAL_ONLY_TEXT = "Answer this one in the terminal."
+TERMINAL_ONLY_TEXT = "Respond in the terminal."
 
 # Friendly labels for well-known choice tokens
 CHOICE_LABELS = {
@@ -62,13 +63,13 @@ CHOICE_LABELS = {
     "skip":    "Skip",
 }
 
-# Token → CSS accent colour (clean malachite and neutral slate, no red)
+# Token → CSS accent colour (malachite green and its spruce/mint tints)
 CHOICE_COLORS = {
     "y": "#00a86b",   "yes": "#00a86b",   "allow": "#00a86b",
-    "n": "#64748b",   "no":  "#64748b",   "deny":  "#64748b",  "block": "#64748b",
-    "always": "#38bdf8",
-    "never":  "#64748b",
-    "skip":   "#64748b",
+    "n": "#2c6b55",   "no":  "#2c6b55",   "deny":  "#2c6b55",  "block": "#2c6b55",
+    "always": "#5eead4",
+    "never":  "#2c6b55",
+    "skip":   "#2c6b55",
 }
 
 
@@ -77,7 +78,7 @@ def _choice_label(token):
 
 
 def _choice_color(token):
-    return CHOICE_COLORS.get(token.lower(), "#5eead4")
+    return CHOICE_COLORS.get(token.lower(), "#7fbaa1")
 
 
 class PermissionCard(QFrame):
@@ -92,9 +93,9 @@ class PermissionCard(QFrame):
         self.setObjectName("permCard")
         self.setStyleSheet("""
             QFrame#permCard {
-                background-color: rgba(13, 46, 35, 180);
-                border: 1px solid rgba(0, 168, 107, 70);
-                border-radius: 10px;
+                background-color: rgba(8, 51, 41, 200);
+                border: 1px solid rgba(255, 255, 255, 24);
+                border-radius: 6px;
                 margin: 2px 0px;
             }
         """)
@@ -107,13 +108,14 @@ class PermissionCard(QFrame):
         header = QHBoxLayout()
         header.setSpacing(6)
 
-        alert_icon = QLabel("⚠️")
-        alert_icon.setFont(QFont("Segoe UI", 11))
+        alert_icon = QLabel()
+        alert_icon.setPixmap(make_icon("warning", "#f59e0b", 14).pixmap(14, 14))
+        alert_icon.setFixedSize(14, 14)
         header.addWidget(alert_icon)
 
         project = QLabel(session.project)
-        project.setFont(QFont("Segoe UI", 11, QFont.Bold))
-        project.setStyleSheet("color: #ffffff;")
+        project.setFont(QFont("Segoe UI", 10, QFont.DemiBold))
+        project.setStyleSheet("color: #f0fdf4;")
         header.addWidget(project)
 
         header.addStretch()
@@ -121,15 +123,15 @@ class PermissionCard(QFrame):
         tool_badge = QLabel(f"[{session.tool}]")
         tool_badge.setFont(QFont("Segoe UI", 9))
         tool_badge.setStyleSheet(
-            "color: #5eead4; background: rgba(0,168,107,30);"
-            " border: 1px solid rgba(0,168,107,60); border-radius: 4px; padding: 1px 5px;"
+            "color: #a7f3d0; background: rgba(0, 168, 107, 24);"
+            " border: 1px solid rgba(0, 168, 107, 60); border-radius: 4px; padding: 1px 5px;"
         )
         header.addWidget(tool_badge)
 
         layout.addLayout(header)
 
         # --- Message text ---
-        msg_text = session.alert_full or session.alert or "Approval needed"
+        msg_text = session.alert_full or session.alert or "Approval required"
         msg = QLabel(msg_text)
         msg.setWordWrap(True)
         msg.setFont(QFont("Segoe UI", 9))
@@ -177,13 +179,13 @@ class PermissionCard(QFrame):
         focus_btn.setCursor(Qt.PointingHandCursor)
         focus_btn.setStyleSheet("""
             QPushButton {
-                background: rgba(148, 163, 184, 15);
-                color: #cbd5e1;
-                border: 1px solid #64748b;
+                background: rgba(0, 168, 107, 15);
+                color: #a7f3d0;
+                border: 1px solid #2c6b55;
                 border-radius: 6px;
                 padding: 4px 14px;
             }
-            QPushButton:hover { background: rgba(148, 163, 184, 40); color: #ffffff; }
+            QPushButton:hover { background: rgba(0, 168, 107, 40); color: #ffffff; }
         """)
         focus_btn.clicked.connect(self._on_focus)
         btn_row.addWidget(focus_btn)
@@ -208,10 +210,10 @@ class PermissionCard(QFrame):
             if is_allow:
                 btn.setStyleSheet(f"""
                     QPushButton {{
-                        background: rgba(0, 168, 107, 30);
-                        color: #ffffff;
+                        background: rgba(0, 168, 107, 36);
+                        color: #f0fdf4;
                         border: 1px solid {color};
-                        border-radius: 6px;
+                        border-radius: 5px;
                         padding: 4px 14px;
                     }}
                     QPushButton:hover {{
@@ -219,28 +221,28 @@ class PermissionCard(QFrame):
                         color: #ffffff;
                     }}
                     QPushButton:disabled {{
-                        background: rgba(6, 26, 20, 80);
-                        color: #475569;
-                        border-color: #334155;
+                        background: rgba(6, 26, 20, 120);
+                        color: #144636;
+                        border-color: #0d4234;
                     }}
                 """)
             else:
                 btn.setStyleSheet(f"""
                     QPushButton {{
-                        background: rgba(148, 163, 184, 15);
-                        color: #cbd5e1;
+                        background: rgba(0, 168, 107, 18);
+                        color: #a7f3d0;
                         border: 1px solid {color};
-                        border-radius: 6px;
+                        border-radius: 5px;
                         padding: 4px 14px;
                     }}
                     QPushButton:hover {{
-                        background: rgba(148, 163, 184, 40);
+                        background: rgba(0, 168, 107, 42);
                         color: #ffffff;
                     }}
                     QPushButton:disabled {{
-                        background: rgba(6, 26, 20, 80);
-                        color: #475569;
-                        border-color: #334155;
+                        background: rgba(6, 26, 20, 120);
+                        color: #144636;
+                        border-color: #0d4234;
                     }}
                 """)
             btn.clicked.connect(lambda checked=False, t=token: self._on_choice(t))
@@ -288,8 +290,8 @@ class PermissionPopup(QWidget):
         self._root.setStyleSheet("""
             QWidget#permRoot {
                 background-color: rgba(6, 26, 20, 248);
-                border: 1px solid rgba(0, 168, 107, 180);
-                border-radius: 14px;
+                border: 1px solid rgba(0, 168, 107, 65);
+                border-radius: 8px;
             }
         """)
 
@@ -304,8 +306,8 @@ class PermissionPopup(QWidget):
         # Title row
         title_row = QHBoxLayout()
         title = QLabel("Permission Request")
-        title.setFont(QFont("Segoe UI", 10, QFont.Bold))
-        title.setStyleSheet("color: #ffffff;")
+        title.setFont(QFont("Segoe UI", 10, QFont.DemiBold))
+        title.setStyleSheet("color: #f0fdf4;")
         title_row.addWidget(title)
         title_row.addStretch()
 
@@ -315,12 +317,12 @@ class PermissionPopup(QWidget):
         close_btn.setStyleSheet("""
             QPushButton {
                 background: transparent;
-                color: #5eead4;
+                color: #7fbaa1;
                 border: none;
                 padding: 2px 6px;
                 border-radius: 5px;
             }
-            QPushButton:hover { background: rgba(0, 168, 107, 40); color: #ffffff; }
+            QPushButton:hover { background: rgba(0, 168, 107, 36); color: #f0fdf4; }
         """)
         close_btn.clicked.connect(self.close)
         title_row.addWidget(close_btn)
@@ -329,7 +331,7 @@ class PermissionPopup(QWidget):
         # Divider
         div = QFrame()
         div.setFrameShape(QFrame.HLine)
-        div.setStyleSheet("background-color: rgba(0, 168, 107, 60); min-height: 1px; max-height: 1px; border: none;")
+        div.setStyleSheet("background-color: rgba(0, 168, 107, 45); min-height: 1px; max-height: 1px; border: none;")
         self._layout.addWidget(div)
 
         # Cards container
@@ -355,7 +357,7 @@ class PermissionPopup(QWidget):
         self.adjustSize()
 
     def update_sessions(self, sessions):
-        """Called when the user clicks Baymax again while popup is open — add
+        """Called when the user clicks Rafiq again while popup is open — add
         any new permission sessions as new cards."""
         self._build_cards(sessions)
 
@@ -388,7 +390,7 @@ class PermissionPopup(QWidget):
         self.adjustSize()
 
     def position_above(self, x, y, width=190):
-        """Position the popup above the Baymax avatar."""
+        """Position the popup above the Rafiq avatar."""
         self.adjustSize()
         center_x = x + (width // 2)
         screen = (

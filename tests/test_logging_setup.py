@@ -26,9 +26,9 @@ def _tagged(root):
 
 
 def test_creates_file_handler_and_writes(clean_root, tmp_path):
-    path = tmp_path / "out" / "baymax.log"
+    path = tmp_path / "out" / "rafiq.log"
     logging_setup.configure_logging(log_path=path)
-    logging.getLogger("baymax.test").warning("hello log")
+    logging.getLogger("rafiq.test").warning("hello log")
     for h in clean_root.handlers:
         h.flush()
     assert "hello log" in path.read_text(encoding="utf-8")
@@ -36,23 +36,23 @@ def test_creates_file_handler_and_writes(clean_root, tmp_path):
 
 def test_works_without_stderr(clean_root, tmp_path, monkeypatch):
     monkeypatch.setattr(logging_setup.sys, "stderr", None)
-    logging_setup.configure_logging(log_path=tmp_path / "baymax.log")
+    logging_setup.configure_logging(log_path=tmp_path / "rafiq.log")
     kinds = {type(h).__name__ for h in _tagged(clean_root)}
     assert kinds == {"RotatingFileHandler"}
-    logging.getLogger("baymax.test").error("no stderr")  # must not raise
+    logging.getLogger("rafiq.test").error("no stderr")  # must not raise
 
 
 def test_idempotent(clean_root, tmp_path):
-    logging_setup.configure_logging(log_path=tmp_path / "baymax.log")
+    logging_setup.configure_logging(log_path=tmp_path / "rafiq.log")
     count = len(_tagged(clean_root))
-    logging_setup.configure_logging(log_path=tmp_path / "baymax.log")
+    logging_setup.configure_logging(log_path=tmp_path / "rafiq.log")
     assert len(_tagged(clean_root)) == count
 
 
 def test_unwritable_path_does_not_raise(clean_root, tmp_path):
     blocker = tmp_path / "file"
     blocker.write_text("x")
-    logging_setup.configure_logging(log_path=blocker / "baymax.log")
+    logging_setup.configure_logging(log_path=blocker / "rafiq.log")
 
 
 class TestRepeatFailureLogger:
@@ -63,22 +63,22 @@ class TestRepeatFailureLogger:
             return exc
 
     def test_logs_first_failure_once(self, caplog):
-        rf = RepeatFailureLogger(logging.getLogger("baymax.test"))
-        with caplog.at_level(logging.WARNING, logger="baymax.test"):
+        rf = RepeatFailureLogger(logging.getLogger("rafiq.test"))
+        with caplog.at_level(logging.WARNING, logger="rafiq.test"):
             for _ in range(5):
                 rf.failure("health", self._boom())
         assert len(caplog.records) == 1
 
     def test_different_message_logs_again(self, caplog):
-        rf = RepeatFailureLogger(logging.getLogger("baymax.test"))
-        with caplog.at_level(logging.WARNING, logger="baymax.test"):
+        rf = RepeatFailureLogger(logging.getLogger("rafiq.test"))
+        with caplog.at_level(logging.WARNING, logger="rafiq.test"):
             rf.failure("health", self._boom("a"))
             rf.failure("health", self._boom("b"))
         assert len(caplog.records) == 2
 
     def test_success_logs_recovery_then_rearms(self, caplog):
-        rf = RepeatFailureLogger(logging.getLogger("baymax.test"))
-        with caplog.at_level(logging.INFO, logger="baymax.test"):
+        rf = RepeatFailureLogger(logging.getLogger("rafiq.test"))
+        with caplog.at_level(logging.INFO, logger="rafiq.test"):
             rf.failure("health", self._boom())
             rf.success("health")
             rf.success("health")  # no failure pending: silent
@@ -88,8 +88,8 @@ class TestRepeatFailureLogger:
         assert len(messages) == 3
 
     def test_keys_are_independent(self, caplog):
-        rf = RepeatFailureLogger(logging.getLogger("baymax.test"))
-        with caplog.at_level(logging.WARNING, logger="baymax.test"):
+        rf = RepeatFailureLogger(logging.getLogger("rafiq.test"))
+        with caplog.at_level(logging.WARNING, logger="rafiq.test"):
             rf.failure("health", self._boom())
             rf.failure("openrouter", self._boom())
         assert len(caplog.records) == 2

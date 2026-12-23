@@ -44,6 +44,10 @@ REQUEST_TIMEOUT_SECONDS = 5
 # The endpoint is rate-limited per account and the numbers move slowly, so a
 # 2s UI poll must not turn into a 2s fetch loop.
 CACHE_TTL_SECONDS = 300.0
+# A 429 means Anthropic is throttling this account's usage checks, not that
+# anything is broken. Back off further so the widget doesn't keep poking a
+# limit that may take minutes to clear.
+RATE_LIMIT_TTL_SECONDS = 900.0
 # The real response is a few hundred bytes; the cap only stops a broken proxy
 # or captive portal from making us buffer something huge.
 MAX_RESPONSE_BYTES = 256 * 1024
@@ -81,6 +85,7 @@ STATUS_LABELS = {
     "api_key_mode": "API key",
     "unauthorized": "Auth expired",
     "error": "Unavailable",
+    "rate_limited": "rate limited",
     "ok": "-",
 }
 
@@ -226,6 +231,8 @@ def _request_usage(token):
         err.close()
         if status in (401, 403):
             raise _QuotaError("unauthorized", "unauthorized", status)
+        if status == 429:
+            raise _QuotaError("rate_limited", "rate_limited", status)
         raise _QuotaError("error", "provider_error", status)
     except (urllib.error.URLError, OSError, ValueError):
         # ValueError: http.client header validation; OSError covers timeouts,
@@ -401,10 +408,15 @@ def get_quota(force=False):
     global _is_fetching
     needs_refresh = False
     with _cache_lock:
+        ttl = (
+            RATE_LIMIT_TTL_SECONDS
+            if _cached_result["status"] == "rate_limited"
+            else CACHE_TTL_SECONDS
+        )
         stale = (
             force
             or _cached_result["status"] == "uninitialized"
-            or time.time() - _cached_result["last_updated"] >= CACHE_TTL_SECONDS
+            or time.time() - _cached_result["last_updated"] >= ttl
         )
         if stale and not _is_fetching:
             _is_fetching = True

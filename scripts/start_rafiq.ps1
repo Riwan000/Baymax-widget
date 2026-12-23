@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Starts the Baymax 24/7 background daemon silently.
+    Starts the Rafiq 24/7 background daemon silently.
 #>
 
 $ProjectRoot = (Resolve-Path "$PSScriptRoot\..").Path
@@ -17,4 +17,4 @@ if (Test-Path $LockPath) {
 }
 
 Start-Process -FilePath $PythonwExe -ArgumentList "`"$AppScript`"" -WorkingDirectory $ProjectRoot -WindowStyle Hidden
-Write-Host "[Baymax 24/7 Daemon started in background! Check your taskbar.]" -ForegroundColor Green
+Write-Host "[Rafiq 24/7 Daemon started in background! Check your taskbar.]" -ForegroundColor Green

@@ -5,9 +5,41 @@
     "Projects": "~/Projects",
     "Experiments": "~/Desktop/Projects"
   },
+  "excalidraw_path": "",
+  "notes_dirs": [],
+  "knowledge_sources": {
+    "obsidian": true,
+    "claude_memory": true,
+    "antigravity": true
+  },
+  "session_summaries": {
+    "enabled": true,
+    "idle_minutes": 20,
+    "tools": ["claude", "antigravity"],
+    "model": "",
+    "obsidian_vault": "",
+    "obsidian_folder": "Rafiq Sessions"
+  },
+  "notion_token": "",
   "openrouter_api_key": "",
+  "aicredits_management_key": "",
   "bot_token": "",
   "proactive": {
     "enabled": false
+  },
+  "todo": {
+    "enabled": false,
+    "markdown_path": "",
+    "recap_time": "18:30",
+    "quick_capture_hotkey": "ctrl+alt+t"
+  },
+  "skydive": {
+    "enabled": true,
+    "hotkey": "ctrl+alt+k",
+    "default_mode": "guide",
+    "speed_tier": "default",
+    "provider": "auto",
+    "model": "",
+    "base_url": ""
   }
 }

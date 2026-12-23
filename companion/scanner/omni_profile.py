@@ -1,10 +1,10 @@
-"""Omniscient Developer Profiler for Baymax.
+"""Omniscient Developer Profiler for Rafiq.
 
 Extracts local context about the developer:
 1. Git identity (name, email) and configured display name
 2. Hardware & specs (OS, CPU, hostname, NVIDIA GPU if present)
 3. Installed CLI dev tools (Docker, Node, Python, Cursor, VS Code, Git, Ollama)
-4. Configured workspace directories (from companion/data/config.json or BAYMAX_WORKSPACES)
+4. Configured workspace directories (from companion/data/config.json or RAFIQ_WORKSPACES)
 5. Historical session telemetry (history.csv, peak hours, habits)
 """
 

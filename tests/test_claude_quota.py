@@ -257,7 +257,6 @@ def test_token_is_reread_every_fetch(isolated, monkeypatch):
 
 @pytest.mark.parametrize("failure,code", [
     (http_error(500), "provider_error"),
-    (http_error(429), "provider_error"),
     (http_error(302), "provider_error"),
     (urllib.error.URLError("dns"), "network"),
     (TimeoutError("timed out"), "network"),
@@ -277,6 +276,48 @@ def test_errors_keep_previous_limits(isolated, monkeypatch, failure, code):
     assert result["limits"] == good["limits"]
     assert result["formatted"] == good["formatted"]
     assert result["tier"] == good["tier"]
+
+
+def test_rate_limited_is_its_own_state(isolated, monkeypatch):
+    write_creds(isolated)
+    use_opener(monkeypatch, http_error(429))
+
+    result = claude_quota._refresh_now()
+
+    assert result["status"] == "rate_limited"
+    assert result["error"] == "rate_limited"
+    assert result["limits"] == []
+    assert result["formatted"] == "rate limited"
+
+
+def test_rate_limit_keeps_previous_limits(isolated, monkeypatch):
+    write_creds(isolated)
+    use_opener(monkeypatch, GOOD_BODY, http_error(429))
+    good = claude_quota._refresh_now()
+
+    result = claude_quota._refresh_now()
+
+    assert result["status"] == "rate_limited"
+    assert result["limits"] == good["limits"]
+    assert result["formatted"] == good["formatted"]
+
+
+def test_rate_limit_backs_off_longer_than_normal_ttl(isolated, monkeypatch):
+    write_creds(isolated)
+    use_opener(monkeypatch, http_error(429))
+    starts = []
+    monkeypatch.setattr(claude_quota, "_start_worker", lambda: starts.append(1))
+    claude_quota._refresh_now()
+
+    claude_quota._cached_result["last_updated"] -= claude_quota.CACHE_TTL_SECONDS + 1
+    claude_quota.get_quota()
+    assert starts == []
+
+    claude_quota._cached_result["last_updated"] -= (
+        claude_quota.RATE_LIMIT_TTL_SECONDS - claude_quota.CACHE_TTL_SECONDS
+    )
+    claude_quota.get_quota()
+    assert starts == [1]
 
 
 def test_error_before_any_success_has_no_limits(isolated, monkeypatch):

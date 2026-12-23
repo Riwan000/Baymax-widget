@@ -1,7 +1,7 @@
 """The one place that turns a user's approve/deny choice into an answer for a
 session waiting on a permission prompt.
 
-Every surface that can approve a tool call (desktop popup, game window,
+Every surface that can approve a tool call (desktop popup,
 Mission Control dashboard, Telegram buttons) goes through deliver(). Before
 this module existed each surface carried its own copy of the delivery code and
 they had drifted apart. An approval path is arbitrary command execution on

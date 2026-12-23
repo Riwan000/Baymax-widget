@@ -3,14 +3,14 @@ requires = ["setuptools>=68", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "baymax-companion"
+name = "rafiq-companion"
 version = "1.0.0"
-description = "Always-on-top Windows widget and desktop companion (Baymax) for Claude Code, Google Antigravity and OpenCode sessions."
+description = "Always-on-top Windows widget and desktop companion (Rafiq) for Claude Code, Google Antigravity and OpenCode sessions."
 readme = "README.md"
 requires-python = ">=3.10,<3.14"
 license = { text = "MIT" }
 authors = [{ name = "Riwano Fariz" }]
-keywords = ["claude-code", "antigravity", "opencode", "desktop-widget", "windows", "baymax"]
+keywords = ["claude-code", "antigravity", "opencode", "desktop-widget", "windows", "rafiq"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Environment :: Win32 (MS Windows)",
@@ -45,7 +45,7 @@ dashboard = [
 telegram = [
     "python-telegram-bot>=22.8",
 ]
-# Baymax's local brain (LangGraph orchestration over local Ollama).
+# Rafiq's local brain (LangGraph orchestration over local Ollama).
 brain = [
     "langgraph>=1.2",
 ]
@@ -62,9 +62,9 @@ dev = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/Riwan000/Baymax-widget"
-Repository = "https://github.com/Riwan000/Baymax-widget"
-Issues = "https://github.com/Riwan000/Baymax-widget/issues"
+Homepage = "https://github.com/Riwan000/Rafiq-widget"
+Repository = "https://github.com/Riwan000/Rafiq-widget"
+Issues = "https://github.com/Riwan000/Rafiq-widget/issues"
 
 [tool.setuptools]
 # The project runs from a checkout (install.py wires hooks by absolute path),

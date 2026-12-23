@@ -31,6 +31,14 @@ from ctypes import wintypes
 from datetime import datetime, timezone
 from pathlib import Path
 
+try:
+    # Byte-for-byte copy of engineer-harness/harness_core/agent_usage.py (stdlib-only), shared so
+    # token accounting has one implementation. Re-sync with the harness's `sync-usage` command;
+    # never edit it here. A missing copy must not break the hook: token fields are just skipped.
+    import agent_usage
+except Exception:  # pragma: no cover - defensive
+    agent_usage = None
+
 STATUS_DIR = Path.home() / ".claude" / "widget-status"
 MAX_STDIN_BYTES = 2_000_000
 MAX_TASK_CHARS = 200
@@ -43,6 +51,17 @@ WIDGET_DIR = Path(__file__).resolve().parent.parent
 WIDGET_PYTHONW = WIDGET_DIR / ".venv" / "Scripts" / "pythonw.exe"
 WIDGET_APP = WIDGET_DIR / "app.py"
 HISTORY_CSV_PATH = WIDGET_DIR / "history.csv"
+
+try:
+    if str(WIDGET_DIR) not in sys.path:
+        sys.path.insert(0, str(WIDGET_DIR))
+    from status_store import simplify_task, simplify_tool_detail
+except Exception:
+    def simplify_task(prompt, task=""):
+        return prompt or task or ""
+    def simplify_tool_detail(tool, detail=""):
+        return detail or ""
+
 
 
 class _PROCESSENTRY32(ctypes.Structure):
@@ -314,45 +333,15 @@ def sum_turn_tokens(transcript_path, offset):
 
     One API message can span several JSONL lines (e.g. separate entries for
     its thinking block and its tool_use block), each repeating the same
-    usage object - so usage is deduplicated by message id, not per line."""
-    if not transcript_path or offset is None:
+    usage object - so usage is deduplicated by message id, not per line.
+    The reading and dedup live in the shared agent_usage module; this keeps
+    the widget's fresh-only {input, output} contract (cache excluded)."""
+    if agent_usage is None:
         return None
-    try:
-        with open(transcript_path, "r", encoding="utf-8") as handle:
-            handle.seek(offset)
-            new_content = handle.read()
-    except (OSError, ValueError):
+    usage = agent_usage.claude_turn_usage(transcript_path, offset)
+    if usage is None:
         return None
-
-    usage_by_message = {}
-    for line in new_content.splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            entry = json.loads(line)
-        except ValueError:
-            continue
-        message = entry.get("message")
-        if not isinstance(message, dict):
-            continue
-        usage = message.get("usage")
-        if not isinstance(usage, dict):
-            continue
-        # Entries without a message id can't be correlated, so each one
-        # counts once (keyed by its own entry uuid).
-        key = message.get("id") or entry.get("uuid") or id(entry)
-        usage_by_message[key] = usage
-
-    if not usage_by_message:
-        return None
-
-    input_tokens = 0
-    output_tokens = 0
-    for usage in usage_by_message.values():
-        input_tokens += int(usage.get("input_tokens") or 0)
-        output_tokens += int(usage.get("output_tokens") or 0)
-    return {"input": input_tokens, "output": output_tokens}
+    return {"input": usage["input"], "output": usage["output"]}
 
 
 def _read_transcript_tail_lines(transcript_path):
@@ -380,23 +369,9 @@ def latest_context_size(transcript_path):
     the most recent assistant usage entry in the transcript - the size of
     what gets resent (and billed) on every subsequent turn, unlike
     sum_turn_tokens()'s fresh-only per-turn total."""
-    for line in _read_transcript_tail_lines(transcript_path):
-        try:
-            entry = json.loads(line)
-        except ValueError:
-            continue
-        message = entry.get("message")
-        if not isinstance(message, dict):
-            continue
-        usage = message.get("usage")
-        if not isinstance(usage, dict):
-            continue
-        return (
-            int(usage.get("input_tokens") or 0)
-            + int(usage.get("cache_creation_input_tokens") or 0)
-            + int(usage.get("cache_read_input_tokens") or 0)
-        )
-    return None
+    if agent_usage is None:
+        return None
+    return agent_usage.claude_latest_context(transcript_path, CONTEXT_TAIL_BYTES)
 
 
 def latest_model(transcript_path):
@@ -466,7 +441,7 @@ def handle_prompt_submit(session_id, cwd, payload, shell_pid):
     path, record = load_or_create(session_id, cwd, now, shell_pid)
     prompt = payload.get("prompt") or payload.get("message") or ""
     record["prompt"] = prompt
-    record["task"] = truncate(prompt)
+    record["task"] = truncate(simplify_task(prompt, prompt))
     record["status"] = "running"
     record["turnStartedAt"] = now
     # A new turn is starting - drop the previous turn's tool line so it
@@ -491,7 +466,8 @@ def handle_tool_start(session_id, cwd, payload, shell_pid):
     tool_name = payload.get("tool_name") or ""
     record["status"] = "running"
     record["currentTool"] = tool_name
-    record["currentToolDetail"] = truncate(describe_tool_use(tool_name, payload.get("tool_input")))
+    raw_detail = describe_tool_use(tool_name, payload.get("tool_input"))
+    record["currentToolDetail"] = truncate(simplify_tool_detail(tool_name, raw_detail))
     clear_permission_request_fields(record)
     atomic_write(path, record)
 
@@ -738,7 +714,7 @@ def _is_live_python_process(pid):
 def widget_is_running():
     """Whether anything can answer a remote approval. app.py holds _widget.lock
     (a QLockFile: first line is the owner's pid) for as long as it runs, and
-    it hosts every approval surface - popup, game window, dashboard, Telegram.
+    it hosts every approval surface - popup, dashboard, Telegram.
     Without it, waiting would only delay the terminal prompt for nothing."""
     try:
         text = (STATUS_DIR / WIDGET_LOCK_NAME).read_text(encoding="utf-8", errors="replace")

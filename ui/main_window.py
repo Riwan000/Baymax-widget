@@ -3,7 +3,8 @@
 import json
 from pathlib import Path
 
-from PySide6.QtCore import QPoint, QProcess, Qt, QTimer, Signal
+from PySide6.QtCore import QPoint, QProcess, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
@@ -17,10 +18,13 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+import aicredits_credits
+import antigravity_quota
 import claude_quota
 import openrouter_credits
 import recent_projects
 import status_store
+from ui.icons import make_icon, make_tool_monogram_pixmap
 from ui.recent_section import RecentSection
 from ui.session_row import SessionRow
 
@@ -28,6 +32,67 @@ WINDOW_STATE_PATH = status_store.STATUS_DIR / "_window.json"
 DEFAULT_GEOMETRY = {"x": 100, "y": 100, "width": 340, "height": 110}
 STYLE_PATH = Path(__file__).with_name("style.qss")
 FOCUS_SCRIPT_PATH = Path(__file__).resolve().parent.parent / "focus_session.ps1"
+
+# The Rafiq head beside the title, at the same size as the text it sits next
+# to. Rendered through ui.avatar_portrait rather than ui/icons.make_icon
+# because it has to be the avatar the user sees, not a second drawing of him
+# that drifts the first time either one is edited.
+HEADER_ICON_SIZE = 18
+# Rendered once per (size, device ratio). Each render builds a throwaway
+# AvatarWindow to reuse its draw code, and a window opened per header would
+# both re-rasterise the art and, in tests, leave a trail of them behind.
+_HEADER_ICON_CACHE = {}
+
+
+def _header_rafiq_pixmap():
+    """Renders the avatar's head at the screen's pixel density.
+
+    A pixmap stamped 1.0 on a 2x display is upscaled by Qt and the pods turn
+    to mush, so the art is drawn at the device ratio and labelled with it; Qt
+    then maps it back to HEADER_ICON_SIZE logical pixels. Falls back to 1.0
+    before a screen exists (headless tests), where the ratio is irrelevant.
+    """
+    from PySide6.QtCore import QRectF
+    from PySide6.QtGui import QColor, QPainter, QPixmap, QRadialGradient
+
+    from ui.avatar_portrait import _render_avatar_pixmap
+
+    screen = QApplication.primaryScreen()
+    ratio = screen.devicePixelRatio() if screen is not None else 1.0
+    key = (HEADER_ICON_SIZE, ratio)
+    cached = _HEADER_ICON_CACHE.get(key)
+    if cached is not None:
+        return cached
+
+    side = max(1, int(round(HEADER_ICON_SIZE * ratio)))
+    head = _render_avatar_pixmap(side)
+
+    # The head is the same malachite as the header behind it, so at 18px its
+    # outline dissolves and only the two screen eyes are left. A soft halo is
+    # what separates the silhouette from the background - the web header gets
+    # the same treatment from a CSS drop-shadow.
+    canvas = QPixmap(side, side)
+    canvas.fill(Qt.transparent)
+    painter = QPainter(canvas)
+    painter.setRenderHint(QPainter.Antialiasing, True)
+    glow = QRadialGradient(side / 2.0, side / 2.0, side / 2.0)
+    glow.setColorAt(0.0, QColor(0, 168, 107, 150))
+    glow.setColorAt(0.65, QColor(0, 168, 107, 60))
+    glow.setColorAt(1.0, QColor(0, 168, 107, 0))
+    painter.setPen(Qt.NoPen)
+    painter.setBrush(glow)
+    painter.drawEllipse(0, 0, side, side)
+    # Drawn at 88% so the halo has a ring of transparent pixels to fade into;
+    # at full size it was clipped by the frame and read as a hard edge.
+    inset = side * 0.06
+    painter.drawPixmap(
+        QRectF(inset, inset, side - 2 * inset, side - 2 * inset), head, QRectF(head.rect())
+    )
+    painter.end()
+    canvas.setDevicePixelRatio(ratio)
+    _HEADER_ICON_CACHE[key] = canvas
+    return canvas
+
 
 MIN_WINDOW_HEIGHT = 110
 MAX_WINDOW_HEIGHT_RATIO = 0.8
@@ -68,6 +133,8 @@ def save_window_geometry(geometry):
 
 
 def _apply_property(widget, name, value):
+    if widget.property(name) == value:
+        return
     widget.setProperty(name, value)
     widget.style().unpolish(widget)
     widget.style().polish(widget)
@@ -107,7 +174,10 @@ class MainWindow(QWidget):
     # on the GUI thread. QTimer.singleShot(0, fn) from a plain threading.Thread
     # was the first attempt and never fired - that thread has no event loop.
     claude_quota_changed = Signal()
+    antigravity_quota_changed = Signal()
     openrouter_changed = Signal()
+    aicredits_changed = Signal()
+    skydive_requested = Signal()
 
     def __init__(self):
         super().__init__()
@@ -126,6 +196,8 @@ class MainWindow(QWidget):
         self._collapsed = bool(geometry.get("collapsed", False))
         self._anchor_avatar = None
         self._recent_expanded = bool(geometry.get("recentExpanded", False))
+        self._last_recent_sig = None
+        self._last_fit_sig = None
         self._build_ui()
         self.setStyleSheet(STYLE_PATH.read_text(encoding="utf-8"))
         self._apply_collapsed_state()
@@ -141,9 +213,13 @@ class MainWindow(QWidget):
         QApplication.instance().aboutToQuit.connect(self._persist_geometry)
 
         self.openrouter_changed.connect(self._update_openrouter_badge)
+        self.aicredits_changed.connect(self._update_aicredits_badge)
         self.claude_quota_changed.connect(self._update_claude_quota_badge)
+        self.antigravity_quota_changed.connect(self._update_antigravity_quota_badge)
         openrouter_credits.register_listener(self._on_openrouter_updated)
+        aicredits_credits.register_listener(self._on_aicredits_updated)
         claude_quota.register_listener(self._on_claude_quota_updated)
+        antigravity_quota.register_listener(self._on_antigravity_quota_updated)
 
         self.refresh()
 
@@ -165,6 +241,13 @@ class MainWindow(QWidget):
         self._header = header
         header_layout = QHBoxLayout(header)
         header_layout.setContentsMargins(0, 0, 0, 0)
+        header_layout.setSpacing(6)
+
+        header_icon = QLabel()
+        header_icon.setObjectName("headerIcon")
+        header_icon.setFixedSize(QSize(HEADER_ICON_SIZE, HEADER_ICON_SIZE))
+        header_icon.setPixmap(_header_rafiq_pixmap())
+        header_layout.addWidget(header_icon)
 
         title = QLabel("AI Sessions")
         title.setObjectName("titleLabel")
@@ -176,8 +259,10 @@ class MainWindow(QWidget):
 
         header_layout.addStretch(1)
 
-        quota_button = QPushButton("⏱ ...")
+        quota_button = QPushButton("...")
         quota_button.setObjectName("claudeQuotaBadge")
+        quota_button.setIcon(make_icon("quota"))
+        quota_button.setIconSize(QSize(13, 13))
         quota_button.setCursor(Qt.PointingHandCursor)
         quota_button.clicked.connect(self._on_claude_quota_clicked)
         quota_button.setToolTip("Claude plan usage (click to refresh)")
@@ -185,8 +270,21 @@ class MainWindow(QWidget):
         self.claude_quota_button = quota_button
         header_layout.addWidget(quota_button)
 
-        credits_button = QPushButton("🪙 ...")
+        antigravity_button = QPushButton("...")
+        antigravity_button.setObjectName("antigravityQuotaBadge")
+        antigravity_button.setIcon(QIcon(make_tool_monogram_pixmap("antigravity", 13)))
+        antigravity_button.setIconSize(QSize(13, 13))
+        antigravity_button.setCursor(Qt.PointingHandCursor)
+        antigravity_button.clicked.connect(self._on_antigravity_quota_clicked)
+        antigravity_button.setToolTip("Antigravity plan usage (click to refresh)")
+        antigravity_button.setVisible(False)  # hidden while Antigravity isn't running
+        self.antigravity_quota_button = antigravity_button
+        header_layout.addWidget(antigravity_button)
+
+        credits_button = QPushButton("...")
         credits_button.setObjectName("openrouterBadge")
+        credits_button.setIcon(make_icon("credits"))
+        credits_button.setIconSize(QSize(13, 13))
         credits_button.setCursor(Qt.PointingHandCursor)
         credits_button.setContextMenuPolicy(Qt.CustomContextMenu)
         credits_button.customContextMenuRequested.connect(self._show_credits_context_menu)
@@ -194,6 +292,29 @@ class MainWindow(QWidget):
         credits_button.setToolTip("OpenRouter Balance (click to refresh, right-click for options)")
         self.credits_button = credits_button
         header_layout.addWidget(credits_button)
+
+        # AICredits is billed in rupees, so the badge shows the amount only -
+        # a word would crowd the 340px header next to the OpenRouter badge.
+        aicredits_button = QPushButton("₹ ...")
+        aicredits_button.setObjectName("aicreditsBadge")
+        aicredits_button.setCursor(Qt.PointingHandCursor)
+        aicredits_button.setContextMenuPolicy(Qt.CustomContextMenu)
+        aicredits_button.customContextMenuRequested.connect(self._show_aicredits_context_menu)
+        aicredits_button.clicked.connect(self._on_aicredits_clicked)
+        aicredits_button.setToolTip("AICredits balance (click to refresh, right-click for options)")
+        self.aicredits_button = aicredits_button
+        header_layout.addWidget(aicredits_button)
+
+        skydive_button = QPushButton("")
+        skydive_button.setObjectName("collapseButton")
+        skydive_button.setIcon(make_icon("assistant"))
+        skydive_button.setIconSize(QSize(14, 14))
+        skydive_button.setFixedSize(22, 22)
+        skydive_button.setCursor(Qt.PointingHandCursor)
+        skydive_button.setToolTip("Open Screen Assistant (Ctrl+Alt+K)")
+        skydive_button.clicked.connect(self.skydive_requested.emit)
+        self.skydive_button = skydive_button
+        header_layout.addWidget(skydive_button)
 
         collapse_button = QPushButton("▾")
         collapse_button.setObjectName("collapseButton")
@@ -270,24 +391,10 @@ class MainWindow(QWidget):
             ],
         )
 
-    def refresh(self):
-        sessions = status_store.get_sessions()
-        seen_ids = set()
-
-        for index, session in enumerate(sessions):
-            seen_ids.add(session.session_id)
-            row = self._rows.get(session.session_id)
-            if row is None:
-                row = SessionRow(session)
-                row.clicked.connect(self._on_row_clicked)
-                self._rows[session.session_id] = row
-                self.list_layout.insertWidget(index, row)
-            else:
-                row.update_session(session)
-                self.list_layout.removeWidget(row)
-                self.list_layout.insertWidget(index, row)
-            self._check_token_warning(session)
-            self._check_task_completed(session)
+    def refresh(self, sessions=None):
+        if sessions is None:
+            sessions = status_store.get_sessions()
+        seen_ids = {s.session_id for s in sessions}
 
         for session_id in list(self._rows):
             if session_id not in seen_ids:
@@ -299,6 +406,21 @@ class MainWindow(QWidget):
                 if row.session.age_seconds >= status_store.INACTIVE_TIMEOUT_SECONDS:
                     self.session_inactive.emit(row.session.project)
 
+        for index, session in enumerate(sessions):
+            row = self._rows.get(session.session_id)
+            if row is None:
+                row = SessionRow(session)
+                row.clicked.connect(self._on_row_clicked)
+                self._rows[session.session_id] = row
+                self.list_layout.insertWidget(index, row)
+            else:
+                row.update_session(session)
+                if self.list_layout.indexOf(row) != index:
+                    self.list_layout.removeWidget(row)
+                    self.list_layout.insertWidget(index, row)
+            self._check_token_warning(session)
+            self._check_task_completed(session)
+
         self.count_label.setText(self._count_text(sessions))
         self.empty_label.setVisible(not sessions)
 
@@ -306,16 +428,27 @@ class MainWindow(QWidget):
         self._update_blink_timer(needs_permission)
         self.permission_state_changed.emit(needs_permission)
         self._update_openrouter_badge()
+        self._update_aicredits_badge()
         self._update_claude_quota_badge()
-        self._refresh_recent(sessions)
-        QTimer.singleShot(0, self._fit_height_to_content)
+        self._update_antigravity_quota_badge()
+        recent_changed = self._refresh_recent(sessions)
+        fit_sig = (len(sessions), bool(sessions), self._last_recent_sig)
+        if fit_sig != self._last_fit_sig or recent_changed:
+            self._last_fit_sig = fit_sig
+            QTimer.singleShot(0, self._fit_height_to_content)
+        return sessions
 
     def _refresh_recent(self, sessions):
         # Live sessions' folders are already rows above; listing them again as
         # "recent" would offer to resume something that is still running.
         live_paths = [s.cwd for s in sessions if s.cwd]
         projects = recent_projects.discover_recent_projects(exclude_paths=live_paths)
+        sig = tuple((p["path"], p["modified_at"]) for p in projects)
+        if sig == self._last_recent_sig:
+            return False
+        self._last_recent_sig = sig
         self.recent_section.set_projects(projects)
+        return True
 
     def _on_recent_clicked(self, path):
         recent_projects.resume_project(path)
@@ -342,7 +475,7 @@ class MainWindow(QWidget):
             return
 
         if status == "unauthorized":
-            button.setText("⏱ re-login")
+            button.setText("re-login")
             button.setToolTip(
                 "Claude login expired - the plan usage can't be read.\n"
                 "Run `claude` and log in again, then click to retry."
@@ -351,8 +484,19 @@ class MainWindow(QWidget):
             button.setVisible(True)
             return
 
+        if status == "rate_limited" and not limits:
+            button.setText("rate limited")
+            button.setToolTip(
+                "Claude is rate-limiting usage checks (HTTP 429).\n"
+                "Not a login or plan problem - retrying automatically in a few minutes.\n"
+                "Click to retry now."
+            )
+            _apply_property(button, "tier", "warn")
+            button.setVisible(True)
+            return
+
         if status == "error" and not limits:
-            button.setText("⏱ error")
+            button.setText("error")
             err_msg = data.get("error") or "Failed to fetch plan usage"
             button.setToolTip(f"Claude plan usage error: {err_msg}\nClick to retry.")
             _apply_property(button, "tier", "critical")
@@ -361,7 +505,7 @@ class MainWindow(QWidget):
 
         # "ok", or "error" with the previous limits still worth showing.
         formatted = data.get("formatted") or "Claude"
-        button.setText(f"⏱ {formatted}")
+        button.setText(formatted)
         stale = status == "error"
         button.setToolTip(self._quota_tooltip(data, limits, stale))
         _apply_property(button, "tier", data.get("tier", "normal"))
@@ -386,6 +530,79 @@ class MainWindow(QWidget):
         claude_quota.get_quota(force=True)
         QTimer.singleShot(1000, self._update_claude_quota_badge)
 
+    def _on_antigravity_quota_updated(self, _data):
+        # Worker-thread callback; see claude_quota_changed for why a signal.
+        self.antigravity_quota_changed.emit()
+
+    def _update_antigravity_quota_badge(self):
+        data = antigravity_quota.get_quota()
+        status = data.get("status")
+        models = data.get("models") or []
+        button = self.antigravity_quota_button
+
+        if status in ("no_server", "uninitialized") or (status == "ok" and not models):
+            # Antigravity isn't running (or hasn't answered yet): nothing true to show.
+            button.setVisible(False)
+            return
+
+        if status == "unauthorized":
+            button.setText("re-auth")
+            button.setToolTip(
+                "Antigravity quota could not be read (token rejected).\n"
+                "Open Antigravity or click to retry."
+            )
+            _apply_property(button, "tier", "warn")
+            button.setVisible(True)
+            return
+
+        if status == "error" and not models:
+            button.setText("error")
+            err_msg = data.get("error") or "Failed to fetch Antigravity quota"
+            button.setToolTip(f"Antigravity plan usage error: {err_msg}\nClick to retry.")
+            _apply_property(button, "tier", "critical")
+            button.setVisible(True)
+            return
+
+        # "ok", or "error" with the previous numbers still worth showing.
+        button.setText(data.get("formatted") or "AG")
+        stale = status == "error"
+        button.setToolTip(self._antigravity_quota_tooltip(data, stale))
+        _apply_property(button, "tier", data.get("tier", "normal"))
+        button.setVisible(True)
+
+    def _antigravity_quota_tooltip(self, data, stale):
+        plan = data.get("plan")
+        lines = [f"Antigravity plan usage ({plan})" if plan else "Antigravity plan usage"]
+        worst = data.get("worst_remaining_fraction")
+        if isinstance(worst, (int, float)):
+            used = (1.0 - worst) * 100.0
+            lines.append(f"Worst model: {used:.1f}% used ({worst * 100:.1f}% left)")
+        models = data.get("models") or []
+        if models:
+            tightest = min(models, key=lambda m: m.get("remaining_fraction", 1.0))
+            lines.append(f"Tightest: {tightest.get('label', '?')}")
+        credits = data.get("credits") if isinstance(data.get("credits"), dict) else {}
+        for key, label in (("prompt", "Prompt credits"), ("flow", "Flow credits")):
+            row = credits.get(key) if isinstance(credits.get(key), dict) else None
+            if row and (row.get("available") is not None or row.get("monthly") is not None):
+                avail = row.get("available")
+                monthly = row.get("monthly")
+                avail_txt = "?" if avail is None else str(avail)
+                monthly_txt = "?" if monthly is None else str(monthly)
+                lines.append(f"{label}: {avail_txt} / {monthly_txt}")
+        reset = antigravity_quota.format_reset(data.get("next_reset"))
+        if reset:
+            lines.append(f"Resets: {reset}")
+        if stale:
+            err_msg = data.get("error") or "refresh failed"
+            lines.append(f"\nStale: {err_msg}")
+        lines.append("\nClick to refresh")
+        return "\n".join(lines)
+
+    def _on_antigravity_quota_clicked(self):
+        antigravity_quota.get_quota(force=True)
+        QTimer.singleShot(1000, self._update_antigravity_quota_badge)
+
     def _on_openrouter_updated(self, _data):
         # Worker-thread callback; see claude_quota_changed for why a signal.
         self.openrouter_changed.emit()
@@ -400,7 +617,7 @@ class MainWindow(QWidget):
         usage = data.get("total_usage")
 
         if status == "ok" and remaining is not None:
-            self.credits_button.setText(f"🪙 {formatted}")
+            self.credits_button.setText(formatted)
             tooltip = (
                 f"OpenRouter Credits: {formatted}\n"
                 f"Remaining: {openrouter_credits.format_currency(remaining)}\n"
@@ -412,38 +629,43 @@ class MainWindow(QWidget):
             _apply_property(self.credits_button, "tier", tier)
             self.credits_button.setVisible(True)
         elif status == "no_key":
-            self.credits_button.setText("🪙 OpenRouter")
+            self.credits_button.setText("OpenRouter")
             self.credits_button.setToolTip("No OpenRouter API key found.\nClick to configure.")
             _apply_property(self.credits_button, "tier", "warn")
             self.credits_button.setVisible(True)
         elif status == "error":
-            self.credits_button.setText("🪙 Error")
+            self.credits_button.setText("Error")
             err_msg = data.get("error", "Failed to fetch credits")
             self.credits_button.setToolTip(f"OpenRouter error: {err_msg}\nClick to retry.")
             _apply_property(self.credits_button, "tier", "critical")
             self.credits_button.setVisible(True)
         else:
-            self.credits_button.setText("🪙 ...")
+            self.credits_button.setText("...")
             self.credits_button.setToolTip("Fetching OpenRouter balance...")
             self.credits_button.setVisible(True)
 
     def _on_credits_clicked(self):
-        self.credits_button.setText("🪙 ↻ ...")
+        self.credits_button.setText("...")
         openrouter_credits.get_credits(force=True)
         QTimer.singleShot(1000, self._update_openrouter_badge)
 
-    def _show_credits_context_menu(self, pos):
+    def _credit_menu(self):
+        """Styled context menu shared by the OpenRouter and AICredits badges."""
         menu = QMenu(self)
         menu.setStyleSheet(
-            "QMenu { background-color: #061a14; color: #e2e8f0; border: 1px solid rgba(0, 168, 107, 120); "
+            "QMenu { background-color: #061a14; color: #d1fae5; border: 1px solid rgba(0, 168, 107, 70); "
             "border-radius: 6px; padding: 4px; } "
             "QMenu::item { padding: 6px 14px; border-radius: 4px; } "
-            "QMenu::item:selected { background-color: rgba(0, 168, 107, 60); color: #ffffff; }"
+            "QMenu::item:selected { background-color: rgba(0, 168, 107, 45); color: #ffffff; }"
         )
-        refresh_act = menu.addAction("↻ Refresh Balance")
-        open_act = menu.addAction("🌐 Open OpenRouter Dashboard")
+        return menu
+
+    def _show_credits_context_menu(self, pos):
+        menu = self._credit_menu()
+        refresh_act = menu.addAction(make_icon("refresh"), "Refresh Balance")
+        open_act = menu.addAction(make_icon("external"), "Open OpenRouter Dashboard")
         menu.addSeparator()
-        key_act = menu.addAction("🔑 Set API Key...")
+        key_act = menu.addAction(make_icon("key"), "Set API Key...")
 
         action = menu.exec(self.credits_button.mapToGlobal(pos))
         if action == refresh_act:
@@ -467,6 +689,97 @@ class MainWindow(QWidget):
             openrouter_credits.get_credits(force=True)
             self._update_openrouter_badge()
 
+    def _on_aicredits_updated(self, _data):
+        # Worker-thread callback; see claude_quota_changed for why a signal.
+        self.aicredits_changed.emit()
+
+    def _update_aicredits_badge(self):
+        data = aicredits_credits.get_credits()
+        status = data.get("status")
+        button = self.aicredits_button
+
+        if status in ("ok", "partial"):
+            balance = data.get("balance_inr")
+            button.setText(data.get("formatted") if balance is not None else "₹ —")
+            button.setToolTip(self._aicredits_tooltip(data))
+            _apply_property(button, "tier", data.get("tier", "normal"))
+        elif status == "no_key":
+            # Keep the header narrow for anyone who doesn't use AICredits; the
+            # tray menu still links to the dashboard and the key dialog.
+            button.setToolTip("No AICredits key found.")
+            button.setVisible(False)
+        elif status == "error":
+            button.setText("₹ Error")
+            err_msg = data.get("error") or "Failed to fetch balance"
+            button.setToolTip(f"AICredits error: {err_msg}\nClick to retry.")
+            _apply_property(button, "tier", "critical")
+        else:
+            button.setText("₹ ...")
+            button.setToolTip("Fetching AICredits balance...")
+
+    def _aicredits_tooltip(self, data):
+        lines = ["AICredits (billed in INR)"]
+        balance = data.get("balance_inr")
+        if balance is not None:
+            lines.append(f"Balance: {aicredits_credits.format_currency(balance)}")
+        if data.get("spend_inr") is not None:
+            spent = f"Spend: {aicredits_credits.format_currency(data['spend_inr'])}"
+            if data.get("spend_today_inr") is not None:
+                spent += f" (today {aicredits_credits.format_currency(data['spend_today_inr'])})"
+            lines.append(spent)
+        if data.get("requests") is not None:
+            requests_line = f"Requests: {int(data['requests']):,}"
+            if data.get("requests_today") is not None:
+                requests_line += f" (today {int(data['requests_today']):,})"
+            lines.append(requests_line)
+        if data.get("tokens") is not None:
+            lines.append(f"Tokens: {int(data['tokens']):,}")
+        if data.get("status") == "partial":
+            lines.append("\nSpend and requests need a management key (akm-...)\nwith the usage:read scope.")
+        elif data.get("error"):
+            lines.append(f"\nNote: {data['error']}")
+        lines.append("\nLeft-click to refresh • Right-click for options")
+        return "\n".join(lines)
+
+    def _on_aicredits_clicked(self):
+        if aicredits_credits.get_credits().get("status") == "no_key":
+            self._prompt_set_aicredits_key()
+            return
+        self.aicredits_button.setText("₹ ...")
+        aicredits_credits.get_credits(force=True)
+        QTimer.singleShot(1000, self._update_aicredits_badge)
+
+    def _show_aicredits_context_menu(self, pos):
+        menu = self._credit_menu()
+        refresh_act = menu.addAction(make_icon("refresh"), "Refresh Balance")
+        open_act = menu.addAction(make_icon("external"), "Open AICredits Dashboard")
+        menu.addSeparator()
+        key_act = menu.addAction(make_icon("key"), "Set Management Key...")
+
+        action = menu.exec(self.aicredits_button.mapToGlobal(pos))
+        if action == refresh_act:
+            self._on_aicredits_clicked()
+        elif action == open_act:
+            import os
+            os.startfile("https://aicredits.in/dashboard")
+        elif action == key_act:
+            self._prompt_set_aicredits_key()
+
+    def _prompt_set_aicredits_key(self):
+        key, _kind = aicredits_credits.get_api_key()
+        masked = f"{key[:8]}...{key[-4:]}" if len(key) > 12 else ""
+        new_key, ok = QInputDialog.getText(
+            self,
+            "AICredits Management Key",
+            "Enter your AICredits management key (akm-...):\n"
+            "(Dashboard → Management API → scopes wallet:read, usage:read)\n"
+            f"Current: {masked or 'None'}",
+        )
+        if ok and new_key.strip():
+            aicredits_credits.save_api_key(new_key.strip())
+            aicredits_credits.get_credits(force=True)
+            self._update_aicredits_badge()
+
     def _check_task_completed(self, session):
         """Emits task_completed when a session transitions from running to finished,
         provided turn_duration meets or exceeds DEFAULT_NOTIFICATION_THRESHOLD_SECONDS."""
@@ -484,15 +797,18 @@ class MainWindow(QWidget):
         context size crosses TOKEN_TIER_HIGH, never again for that session
         (even if the total keeps climbing) - the pill color already tracks
         further growth, so re-notifying on every poll would just be noise.
-        Keyed off context_tokens rather than the per-turn total, since it's
-        the size of the whole conversation - what actually gets resent (and
-        billed) on every future turn - that makes a fresh session worth
-        suggesting."""
+        Keyed off context_window - the latest turn's prompt size - rather than
+        context_tokens, which for OpenCode is the running total across every
+        turn: a value that climbs into the millions just from being used and
+        would fire this once per poll-cycle on the wrong number. The window is
+        the figure that actually approaches the model's limit. For Claude and
+        Antigravity the two are identical."""
         if session.session_id in self._token_warned:
             return
-        if session.context_tokens >= status_store.TOKEN_TIER_HIGH:
+        window = session.context_window or session.context_tokens
+        if window >= status_store.TOKEN_TIER_HIGH:
             self._token_warned.add(session.session_id)
-            self.token_warning.emit(session.project, session.context_tokens)
+            self.token_warning.emit(session.project, window)
 
     def _update_blink_timer(self, needs_blink):
         if needs_blink and not self._blink_timer.isActive():

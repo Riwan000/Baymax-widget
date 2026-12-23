@@ -1,4 +1,4 @@
-"""Generates the updated docs/screenshot.png with Emerald UI and all Baymax companion states."""
+"""Generates the updated docs/screenshot.png with Emerald UI and all Rafiq companion states."""
 
 import sys
 from PySide6.QtWidgets import QApplication
@@ -116,7 +116,7 @@ def generate():
     pop_pix.fill(Qt.transparent)
     pop.render(pop_pix)
 
-    # 3. Armored Flight Baymax (Underneath Permission Popup)
+    # 3. Armored Flight Rafiq (Underneath Permission Popup)
     av_mech = AvatarWindow()
     av_mech._state = "permission"
     av_mech._frame = 10
@@ -179,7 +179,7 @@ def generate():
     mech_y = pop_y + pop.height() + 16
     painter.drawPixmap(mech_x, mech_y, mech_pix)
 
-    # Dashed connection line from popup to Baymax
+    # Dashed connection line from popup to Rafiq
     pen_dash = QPen(QColor(0, 168, 107, 140), 1, Qt.DashLine)
     painter.setPen(pen_dash)
     painter.drawLine(pop_x + pop.width() // 2, pop_y + pop.height(), mech_x + av_mech.width() // 2, mech_y + 12)

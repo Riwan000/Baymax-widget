@@ -1,4 +1,4 @@
-"""Tests for AvatarWindow (Baymax companion avatar roaming along taskbar)."""
+"""Tests for AvatarWindow (Rafiq companion avatar roaming along taskbar)."""
 
 import os
 from types import SimpleNamespace
@@ -216,7 +216,7 @@ class TestMultiScreenSupport:
 
 
 class TestPermissionClickedSignal:
-    """Verify that clicking Baymax emits permission_clicked (list of perm
+    """Verify that clicking Rafiq emits permission_clicked (list of perm
     sessions) when in permission state, and plain clicked otherwise."""
 
     def _simulate_click(self, avatar):

@@ -14,9 +14,9 @@
 
 PySide6>=6.11
 
-# Companion features (Mission Control dashboard, Telegram bridge, Baymax brain).
+# Companion features (Mission Control dashboard, Telegram bridge, Rafiq brain).
 # app.py treats these as optional and logs a failure to
-# companion/outputs/baymax.log instead of crashing, so a missing package here
+# companion/outputs/rafiq.log instead of crashing, so a missing package here
 # silently disables that feature.
 fastapi>=0.162
 uvicorn>=0.54

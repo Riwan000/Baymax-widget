@@ -27,7 +27,7 @@ CODE_LENGTH = 10
 CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
 PAIRING_FILE = config.CONFIG_FILE.parent / "telegram_pairing_code.txt"
 
-logger = logging.getLogger("baymax.telegram")
+logger = logging.getLogger("rafiq.telegram")
 
 _lock = threading.Lock()
 _state = {"code": "", "expires_at": 0.0}
@@ -43,7 +43,7 @@ def _write_code_file(code, expires_at):
         PAIRING_FILE.parent.mkdir(parents=True, exist_ok=True)
         expiry = time.strftime("%H:%M:%S", time.localtime(expires_at))
         PAIRING_FILE.write_text(
-            f"Send this to your Baymax bot on Telegram:\n\n/start {code}\n\n"
+            f"Send this to your Rafiq bot on Telegram:\n\n/start {code}\n\n"
             f"Single use, expires at {expiry}.\n",
             encoding="utf-8",
         )

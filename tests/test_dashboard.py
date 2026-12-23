@@ -1,5 +1,6 @@
-"""Unit and integration tests for Baymax Mission Control FastAPI backend."""
+"""Unit and integration tests for Rafiq Mission Control FastAPI backend."""
 
+import base64
 import csv
 from datetime import datetime, timezone
 import json
@@ -9,6 +10,7 @@ from fastapi.testclient import TestClient
 
 import status_store
 from companion.brain import memory
+from companion.dashboard import server as server_module
 from companion.dashboard.server import create_app
 from companion.health.sensor import health_manager
 
@@ -36,7 +38,7 @@ def test_env(tmp_path, monkeypatch):
     # The guard rejects any Host but 127.0.0.1/localhost:<port> and any /api
     # call without the per-launch token, so the default client speaks as the
     # legit Mission Control page would.
-    client = TestClient(app, base_url=BASE_URL, headers={"X-Baymax-Token": TEST_TOKEN})
+    client = TestClient(app, base_url=BASE_URL, headers={"X-Rafiq-Token": TEST_TOKEN})
     return {
         "app": app,
         "client": client,
@@ -54,12 +56,16 @@ def test_ping_and_index(test_env):
     assert r.status_code == 200
     data = r.json()
     assert data["ok"] is True
-    assert data["service"] == "baymax-mission-control"
+    assert data["service"] == "rafiq-mission-control"
+    # Lets app_window.py notice a daemon running older code than its own.
+    from companion.dashboard import server as server_module
+
+    assert data["source"] == server_module.SOURCE_HASH
 
     # Test index HTML
     r_index = client.get("/")
     assert r_index.status_code == 200
-    assert "Baymax Mission Control" in r_index.text
+    assert "Workspace Console" in r_index.text
     assert "<!DOCTYPE html>" in r_index.text
 
 
@@ -277,16 +283,40 @@ def test_openrouter_endpoint(test_env, monkeypatch):
     assert snap["openrouter"]["formatted"] == "$1.02"
 
 
-
 # --- Request guard: Host allow-list, per-launch token, Origin check ----------
 
 def test_index_injects_token_and_forbids_framing(test_env):
     r = test_env["client"].get("/")
     assert r.status_code == 200
     assert TEST_TOKEN in r.text
-    assert "__BAYMAX_TOKEN__" not in r.text
+    assert "__RAFIQ_TOKEN__" not in r.text
+    assert "__RAFIQ_FACE__" not in r.text
     assert r.headers["x-frame-options"] == "DENY"
     assert "frame-ancestors 'none'" in r.headers["content-security-policy"]
+
+
+def test_header_face_is_the_rendered_avatar(tmp_path, monkeypatch):
+    """The header art is inlined, not linked.
+
+    An <img> cannot send the X-Rafiq-Token header, and the only path allowed
+    to carry the token in a query string is /api/events - so serving the face
+    as a route would have meant widening that. A data URI keeps the header
+    authenticated-by-omission instead.
+    """
+    png = b"\x89PNG\r\n\x1a\n" + b"payload"
+    face = tmp_path / "rafiq-head.png"
+    face.write_bytes(png)
+    monkeypatch.setattr(server_module, "HEAD_FACE_PATH", face)
+
+    markup = server_module._face_markup()
+    assert '<img class="face" src="data:image/png;base64,' in markup
+    encoded = markup.split("base64,", 1)[1].split('"', 1)[0]
+    assert base64.b64decode(encoded) == png
+
+
+def test_header_face_falls_back_when_the_png_is_missing(tmp_path, monkeypatch):
+    monkeypatch.setattr(server_module, "HEAD_FACE_PATH", tmp_path / "absent.png")
+    assert server_module._face_markup() == server_module.FACE_FALLBACK
 
 
 @pytest.mark.parametrize("host", [
@@ -325,7 +355,7 @@ def test_api_requires_token(test_env):
         ("GET", "/openapi.json"),
     ):
         assert anonymous.request(method, path).status_code == 401, path
-        wrong = anonymous.request(method, path, headers={"X-Baymax-Token": "nope"})
+        wrong = anonymous.request(method, path, headers={"X-Rafiq-Token": "nope"})
         assert wrong.status_code == 401, path
 
 
@@ -521,3 +551,93 @@ def test_stale_page_cannot_approve_newer_prompt(test_env):
         r = client.post("/api/sessions/agy-2/permission", json=body)
         assert r.status_code == 409
     assert not list(status_dir.glob("_perm_response_*"))
+
+
+@pytest.fixture
+def todo_env(test_env, tmp_path, monkeypatch):
+    # The server resolves the manager singleton; point it at the temp DB and a
+    # temp notes dir so the todo.md mirror never lands in the real notes hub.
+    from companion import todo as todo_module
+    manager = todo_module.TodoManager(db_path=test_env["db"], notes_dir=tmp_path / "notes")
+    monkeypatch.setattr(todo_module, "_todo_manager_instance", manager)
+    return {**test_env, "manager": manager}
+
+
+def test_todo_add_list_and_mirror(todo_env):
+    client = todo_env["client"]
+    r = client.post("/api/todos", json={"title": "Ship the PR", "project": "Rafiq-widget"})
+    assert r.status_code == 200
+    body = client.get("/api/todos").json()
+    assert [t["title"] for t in body["todos"]] == ["Ship the PR"]
+    assert body["summary"]["open_today"] == 1
+    assert "Ship the PR" in todo_env["manager"].mirror_path().read_text(encoding="utf-8")
+
+
+def test_todo_complete_star_drop(todo_env):
+    client = todo_env["client"]
+    a = client.post("/api/todos", json={"title": "A"}).json()["id"]
+    b = client.post("/api/todos", json={"title": "B"}).json()["id"]
+
+    assert client.post(f"/api/todos/{b}/star").status_code == 200
+    assert client.get("/api/todos").json()["todos"][0]["title"] == "B"
+    client.post(f"/api/todos/{b}/star")  # re-star clears it
+    assert not any(t["is_must_win"] for t in client.get("/api/todos").json()["todos"])
+
+    assert client.post(f"/api/todos/{a}/complete").status_code == 200
+    assert client.post(f"/api/todos/{b}/drop").status_code == 200
+    body = client.get("/api/todos").json()
+    assert body["todos"] == []
+    assert body["summary"]["done_today"] == 1
+
+
+def test_todo_rejects_bad_input(todo_env):
+    client = todo_env["client"]
+    assert client.post("/api/todos", json={"title": "x", "recurrence": "hourly"}).status_code == 400
+    assert client.post("/api/todos", json={"title": ""}).status_code == 422
+    assert client.post("/api/todos/9999/complete").status_code == 404
+    assert client.post("/api/todos/9999/star").status_code == 404
+
+
+def test_todo_requires_token(todo_env):
+    anonymous = TestClient(todo_env["app"], base_url=BASE_URL)
+    assert anonymous.post("/api/todos", json={"title": "sneaky"}).status_code in (401, 403)
+    assert todo_env["manager"].list_todos() == []
+
+
+def test_index_is_served_from_the_copy_cached_at_startup(test_env, monkeypatch):
+    # The daemon on the port outlives the Mission Control window, so a server
+    # change only lands when the widget restarts. Re-reading index.html per
+    # request meant a stale daemon served the *new* tab against routes it never
+    # registered. Pin the page to the process's own copy instead.
+    from companion.dashboard import server as server_module
+
+    assert (server_module.STATIC_DIR / "index.html").read_text(encoding="utf-8") == (
+        server_module.INDEX_HTML
+    )
+    monkeypatch.setattr(server_module, "INDEX_HTML", "<b>cached __RAFIQ_TOKEN__</b>")
+    r = test_env["client"].get("/")
+    assert r.text == f"<b>cached {TEST_TOKEN}</b>"
+    # The file itself is untouched; only what the running process serves changed.
+    assert "Workspace Console" in (server_module.STATIC_DIR / "index.html").read_text(
+        encoding="utf-8"
+    )
+
+
+def test_app_window_flags_a_daemon_running_older_code(monkeypatch):
+    from companion.dashboard import app_window
+    from companion.dashboard import server as server_module
+
+    monkeypatch.setattr(app_window, "probe_server", lambda port: None)
+    assert app_window.server_is_stale(TEST_PORT) is False  # nothing listening yet
+
+    monkeypatch.setattr(
+        app_window, "probe_server", lambda port: {"ok": True, "source": server_module.SOURCE_HASH}
+    )
+    assert app_window.server_is_stale(TEST_PORT) is False  # our own code
+
+    monkeypatch.setattr(app_window, "probe_server", lambda port: {"ok": True, "source": "0ldc0de"})
+    assert app_window.server_is_stale(TEST_PORT) is True
+
+    # A daemon predating the field entirely is equally stale.
+    monkeypatch.setattr(app_window, "probe_server", lambda port: {"ok": True})
+    assert app_window.server_is_stale(TEST_PORT) is True

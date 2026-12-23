@@ -1,4 +1,4 @@
-"""Proactive attention loop: the part of Baymax that speaks first.
+"""Proactive attention loop: the part of Rafiq that speaks first.
 
 Everything else in this widget reports state when you look at it. This module is
 the one place that watches for a moment worth interrupting you about and raises
@@ -29,7 +29,7 @@ from datetime import datetime
 from companion import config as user_config
 from companion.brain import memory
 
-logger = logging.getLogger("baymax.proactive")
+logger = logging.getLogger("rafiq.proactive")
 
 TICK_SECONDS = 45
 FIRST_TICK_DELAY_SECONDS = 20
@@ -315,6 +315,6 @@ def start_in_thread(session_provider, on_suggestion=None, idle_provider=None):
     loop = ProactiveLoop(session_provider, on_suggestion=on_suggestion,
                          idle_provider=idle_provider)
     _singleton["loop"] = loop
-    th = threading.Thread(target=loop.run, daemon=True, name="BaymaxProactiveLoop")
+    th = threading.Thread(target=loop.run, daemon=True, name="RafiqProactiveLoop")
     th.start()
     return th

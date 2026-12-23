@@ -11,7 +11,17 @@ import pytest
 
 # Test modules that exercise the real claude_quota / recent_projects code and
 # so must not see the stubs below.
-REAL_IO_MODULES = ("test_claude_quota", "test_recent_projects")
+REAL_IO_MODULES = (
+    "test_claude_quota",
+    "test_antigravity_quota",
+    "test_recent_projects",
+    "test_aicredits_credits",
+    "test_opencode_sessions",
+)
+# test_note_sources drives discovery against fake home/APPDATA trees itself.
+REAL_NOTE_DISCOVERY_MODULES = ("test_note_sources",)
+# The session-learner tests build fake home/status trees and inject every path.
+REAL_SESSION_LEARNER_MODULES = ("test_session_learner", "test_session_parsers", "test_session_scrub")
 
 
 @pytest.fixture(autouse=True)
@@ -24,6 +34,8 @@ def isolate_ui_io(request, monkeypatch):
     if request.module.__name__.rpartition(".")[2] in REAL_IO_MODULES:
         return
 
+    import aicredits_credits
+    import antigravity_quota
     import claude_quota
     import recent_projects
 
@@ -32,6 +44,87 @@ def isolate_ui_io(request, monkeypatch):
         "get_quota",
         lambda force=False: {"status": "uninitialized", "limits": [], "formatted": "..."},
     )
+    # Never read the developer's real ~/.gemini discovery files or local RPC.
+    monkeypatch.setattr(
+        antigravity_quota,
+        "get_quota",
+        lambda force=False: {"status": "uninitialized", "models": [], "formatted": "..."},
+    )
+    # Without this a developer's real akm- key in companion/data/config.json
+    # would make every MainWindow test hit the AICredits API.
+    monkeypatch.setattr(
+        aicredits_credits,
+        "get_credits",
+        lambda force=False: {"status": "uninitialized", "balance_inr": None, "formatted": "..."},
+    )
     monkeypatch.setattr(
         recent_projects, "discover_recent_projects", lambda *args, **kwargs: []
     )
+    # status_store.get_sessions() reads the developer's real OpenCode database
+    # unless a test opts in; no window test should see live sessions on this PC.
+    import opencode_sessions
+    monkeypatch.setattr(opencode_sessions, "query_sessions", lambda *args, **kwargs: [])
+
+
+@pytest.fixture(autouse=True)
+def isolate_note_discovery(request, monkeypatch):
+    """Keeps Rafiq's knowledge hub off the developer's real Obsidian vault,
+    ~/.claude/projects/*/memory and Antigravity brain. Window and chat tests
+    reach list_markdown_notes() indirectly, which would otherwise walk them."""
+    if request.module.__name__.rpartition(".")[2] in REAL_NOTE_DISCOVERY_MODULES:
+        return
+
+    from companion.brain import note_sources
+
+    monkeypatch.setattr(note_sources, "discover_note_sources", lambda *args, **kwargs: [])
+    monkeypatch.setattr(note_sources, "summary_dirs_resolved", lambda *args, **kwargs: frozenset())
+
+
+@pytest.fixture(autouse=True)
+def isolate_qt_listener_state():
+    """Each QApplication is shared for the whole session, but a MainWindow
+    registers bound listeners on module-global lists that are never cleaned up
+    and posts queued slot calls onto the shared event queue. A window built by
+    one test therefore keeps receiving credits/quota fan-outs - and its still
+    queued calls run - during a later test, against that test's monkeypatched
+    get_credits/get_quota. That is why the listener thread-hop tests pass alone
+    and see many extra calls in the full suite. Give every test its own empty
+    listener lists and drain the queue afterwards so nothing crosses tests."""
+    from PySide6.QtWidgets import QApplication
+
+    import aicredits_credits
+    import antigravity_quota
+    import claude_quota
+    import openrouter_credits
+
+    modules = (openrouter_credits, aicredits_credits, claude_quota, antigravity_quota)
+    saved = [(module, list(module._listeners)) for module in modules]
+    for module in modules:
+        module._listeners = []
+
+    yield
+
+    for module in modules:
+        module._listeners = []
+    app = QApplication.instance()
+    if app is not None:
+        for _ in range(3):
+            app.processEvents()
+    for module, listeners in saved:
+        module._listeners = listeners
+
+
+@pytest.fixture(autouse=True)
+def isolate_session_learner(request, monkeypatch):
+    """Keeps the session learner off the developer's real ~/.claude/projects,
+    ~/.gemini transcripts and live developer_profile.db. Nothing in the window
+    tests should ever start it, but this makes a stray tick a no-op rather than
+    a summary written to the real brain. The learner's own test modules inject
+    every path and so are skipped."""
+    if request.module.__name__.rpartition(".")[2] in REAL_SESSION_LEARNER_MODULES:
+        return
+
+    from companion import session_learner
+
+    monkeypatch.setattr(session_learner, "discover_transcripts", lambda *args, **kwargs: [])
+    monkeypatch.setattr(session_learner, "start_in_thread", lambda *args, **kwargs: None)

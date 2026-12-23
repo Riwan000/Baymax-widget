@@ -110,6 +110,26 @@ class TestMainWindowRendering:
         assert window.empty_label.isVisibleTo(window)
         assert window.count_label.text() == ""
 
+    def test_header_shows_the_rafiq_head(self, status_dir, make_window):
+        from PySide6.QtWidgets import QLabel
+
+        from ui.main_window import HEADER_ICON_SIZE
+
+        window = make_window()
+        QApplication.processEvents()
+
+        icons = [
+            label
+            for label in window._header.findChildren(QLabel)
+            if label.objectName() == "headerIcon"
+        ]
+        assert len(icons) == 1
+        assert not icons[0].pixmap().isNull()
+        assert icons[0].width() == HEADER_ICON_SIZE
+        # It leads the header, ahead of the "AI Sessions" title.
+        header_layout = window._header.layout()
+        assert header_layout.itemAt(0).widget() is icons[0]
+
     def test_row_removed_when_session_file_disappears(self, status_dir, make_window):
         write_session(status_dir, "alpha", "running")
         window = make_window()
@@ -306,11 +326,11 @@ class TestCurrentToolDisplay:
 
 
 class TestPersonalityDisplay:
-    def test_running_with_no_tool_yet_shows_thinking(self, qapp):
+    def test_running_with_no_tool_yet_shows_processing(self, qapp):
         from ui.session_row import SessionRow
 
         row = SessionRow(make_session(status="running", display_status="running"))
-        assert row.personality_label.text() == "🧠 Thinking"
+        assert row.personality_label.text() == "Processing"
         row.deleteLater()
 
     def test_running_with_edit_tool_shows_editing(self, qapp):
@@ -320,7 +340,7 @@ class TestPersonalityDisplay:
             status="running", display_status="running", current_tool="Edit"
         )
         row = SessionRow(session)
-        assert row.personality_label.text() == "✏️ Editing"
+        assert row.personality_label.text() == "Editing"
         row.deleteLater()
 
     def test_unknown_tool_falls_back_to_working(self, qapp):
@@ -330,21 +350,21 @@ class TestPersonalityDisplay:
             status="running", display_status="running", current_tool="SomeFutureTool"
         )
         row = SessionRow(session)
-        assert row.personality_label.text() == "🔧 Working"
+        assert row.personality_label.text() == "Working"
         row.deleteLater()
 
     def test_idle_shows_idle_tag(self, qapp):
         from ui.session_row import SessionRow
 
         row = SessionRow(make_session(status="idle", display_status="idle"))
-        assert row.personality_label.text() == "💤 Idle"
+        assert row.personality_label.text() == "Idle"
         row.deleteLater()
 
-    def test_finished_shows_done_tag(self, qapp):
+    def test_finished_shows_completed_tag(self, qapp):
         from ui.session_row import SessionRow
 
         row = SessionRow(make_session(status="finished", display_status="finished"))
-        assert row.personality_label.text() == "✅ Done"
+        assert row.personality_label.text() == "Completed"
         row.deleteLater()
 
     def test_permission_shows_no_personality_tag(self, qapp):
@@ -387,25 +407,25 @@ class TestPersonalityDisplay:
         row = SessionRow(
             make_session(status="running", display_status="running", current_tool="replace_file_content")
         )
-        assert row.personality_label.text() == "✏️ Editing"
+        assert row.personality_label.text() == "Editing"
         row.deleteLater()
 
         row2 = SessionRow(
             make_session(status="running", display_status="running", current_tool="run_command")
         )
-        assert row2.personality_label.text() == "⚡ Running"
+        assert row2.personality_label.text() == "Running"
         row2.deleteLater()
 
         row3 = SessionRow(
             make_session(status="running", display_status="running", current_tool="view_file")
         )
-        assert row3.personality_label.text() == "📖 Reading"
+        assert row3.personality_label.text() == "Reading"
         row3.deleteLater()
 
         row4 = SessionRow(
             make_session(status="running", display_status="running", current_tool="invoke_subagent")
         )
-        assert row4.personality_label.text() == "🤖 Delegating"
+        assert row4.personality_label.text() == "Delegating"
         row4.deleteLater()
 
 
@@ -428,11 +448,21 @@ class TestToolBadge:
         assert "[Antigravity]" in row.toolTip()
         row.deleteLater()
 
+    def test_opencode_badge(self, qapp):
+        from ui.session_row import SessionRow
+
+        row = SessionRow(make_session(tool="opencode"))
+        assert not row.tool_badge_label.pixmap().isNull()
+        assert "[Opencode]" in row.toolTip()
+        row.deleteLater()
+
     def test_fallback_tool_badge(self, qapp):
         from ui.session_row import SessionRow
 
         row = SessionRow(make_session(tool="windsurf"))
-        assert row.tool_badge_label.text() == "🌊"
+        assert row.tool_badge_label.text() == ""
+        assert row.tool_badge_label.pixmap() is not None
+        assert not row.tool_badge_label.pixmap().isNull()
         assert "[Windsurf]" in row.toolTip()
         row.deleteLater()
 
@@ -691,14 +721,45 @@ class TestContextPill:
         from ui.session_row import SessionRow
 
         row = SessionRow(make_session(context_tokens=82_000))
-        assert "Context so far: 82,000 tokens" in row.toolTip()
+        assert "Context window (latest turn): 82,000 tokens" in row.toolTip()
         row.deleteLater()
 
     def test_tooltip_omits_context_line_when_absent(self, qapp):
         from ui.session_row import SessionRow
 
         row = SessionRow(make_session())
-        assert "Context so far" not in row.toolTip()
+        assert "Context" not in row.toolTip()
+        row.deleteLater()
+
+    def test_cumulative_pill_hidden_when_window_matches_total(self, qapp):
+        # Hook rows report the same figure for both, so a second pill would
+        # just restate the first.
+        from ui.session_row import SessionRow
+
+        row = SessionRow(make_session(context_tokens=82_000, context_window=82_000))
+        assert row.session_total_label.isVisibleTo(row) is False
+        row.deleteLater()
+
+    def test_cumulative_pill_shown_when_window_differs(self, qapp):
+        # OpenCode rows: 3.1M summed across turns, ~100k in the current one.
+        from ui.session_row import SessionRow
+
+        row = SessionRow(make_session(context_tokens=3_100_000, context_window=105_000))
+        assert row.context_label.text() == "105k ctx"
+        assert row.session_total_label.text() == "Σ 3.1M"
+        assert row.session_total_label.isVisibleTo(row) is True
+        tooltip = row.toolTip()
+        assert "Context window (latest turn): 105,000 tokens" in tooltip
+        assert "Context so far (all turns): 3,100,000 tokens" in tooltip
+        row.deleteLater()
+
+    def test_window_falls_back_to_total_when_unset(self, qapp):
+        # A row persisted before context_window existed still shows a pill.
+        from ui.session_row import SessionRow
+
+        row = SessionRow(make_session(context_tokens=82_000))
+        assert row.context_label.text() == "82k ctx"
+        assert row.session_total_label.isVisibleTo(row) is False
         row.deleteLater()
 
 
@@ -898,7 +959,8 @@ class TestClaudeQuotaBadge:
         window = self.build(make_window, monkeypatch, quota_result(tier="warn"))
         button = window.claude_quota_button
         assert button.isVisibleTo(window)
-        assert button.text() == "⏱ 5h 62% · 7d 31%"
+        assert not button.icon().isNull()
+        assert button.text() == "5h 62% · 7d 31%"
         assert button.property("tier") == "warn"
 
     def test_tooltip_lists_plan_and_every_limit(self, make_window, monkeypatch):
@@ -923,14 +985,23 @@ class TestClaudeQuotaBadge:
     def test_error_keeps_previous_limits_and_notes_stale(self, make_window, monkeypatch):
         window = self.build(make_window, monkeypatch, quota_result(status="error", error="timeout"))
         button = window.claude_quota_button
-        assert button.text() == "⏱ 5h 62% · 7d 31%"
+        assert button.text() == "5h 62% · 7d 31%"
         assert "Stale" in button.toolTip() and "timeout" in button.toolTip()
+
+    def test_rate_limited_without_limits_shows_backoff(self, make_window, monkeypatch):
+        window = self.build(
+            make_window, monkeypatch, quota_result(status="rate_limited", limits=[], error="rate_limited")
+        )
+        button = window.claude_quota_button
+        assert button.text() == "rate limited"
+        assert button.property("tier") == "warn"
+        assert "429" in button.toolTip()
 
     def test_error_without_limits_shows_error(self, make_window, monkeypatch):
         window = self.build(
             make_window, monkeypatch, quota_result(status="error", limits=[], error="boom")
         )
-        assert window.claude_quota_button.text() == "⏱ error"
+        assert window.claude_quota_button.text() == "error"
         assert window.claude_quota_button.property("tier") == "critical"
 
     def test_click_forces_a_refresh(self, make_window, monkeypatch):
@@ -956,6 +1027,121 @@ class TestClaudeQuotaBadge:
         state["result"] = quota_result()
         window.refresh()
         assert window.claude_quota_button.isVisibleTo(window)
+
+
+def antigravity_quota_result(**overrides):
+    result = {
+        "status": "ok",
+        "plan": "Pro",
+        "tier": "normal",
+        "credits": {
+            "prompt": {"available": 500, "monthly": 50000},
+            "flow": {"available": 100, "monthly": 150000},
+        },
+        "models": [
+            {
+                "label": "Gemini Neon (High)",
+                "model_id": "gemini-4-neon-high",
+                "remaining_fraction": 0.964,
+                "reset_time": "2026-12-21T16:03:14Z",
+            },
+        ],
+        "worst_remaining_fraction": 0.964,
+        "next_reset": "2099-01-01T00:00:00Z",
+        "formatted": "4% used",
+        "error": None,
+        "last_updated": time.time(),
+    }
+    result.update(overrides)
+    return result
+
+
+class TestAntigravityQuotaBadge:
+    def build(self, make_window, monkeypatch, result):
+        import antigravity_quota
+
+        monkeypatch.setattr(antigravity_quota, "get_quota", lambda force=False: result)
+        window = make_window()
+        window.show()
+        QApplication.processEvents()
+        return window
+
+    def test_ok_shows_formatted_text_and_tier(self, make_window, monkeypatch):
+        window = self.build(make_window, monkeypatch, antigravity_quota_result(tier="warn"))
+        button = window.antigravity_quota_button
+        assert button.isVisibleTo(window)
+        assert not button.icon().isNull()
+        assert button.text() == "4% used"
+        assert button.property("tier") == "warn"
+
+    def test_tooltip_lists_plan_models_credits_and_reset(self, make_window, monkeypatch):
+        window = self.build(make_window, monkeypatch, antigravity_quota_result())
+        tip = window.antigravity_quota_button.toolTip()
+        assert "Pro" in tip
+        assert "3.6% used" in tip and "96.4% left" in tip
+        assert "Gemini Neon (High)" in tip
+        assert "Prompt credits: 500 / 50000" in tip
+        assert "Flow credits: 100 / 150000" in tip
+        assert "resets in" in tip
+
+    @pytest.mark.parametrize("status", ["no_server", "uninitialized"])
+    def test_hidden_without_a_running_server(self, make_window, monkeypatch, status):
+        window = self.build(make_window, monkeypatch,
+                            antigravity_quota_result(status=status, models=[], formatted="no server"))
+        assert not window.antigravity_quota_button.isVisibleTo(window)
+
+    def test_hidden_when_ok_has_no_models(self, make_window, monkeypatch):
+        window = self.build(make_window, monkeypatch,
+                            antigravity_quota_result(models=[], worst_remaining_fraction=None))
+        assert not window.antigravity_quota_button.isVisibleTo(window)
+
+    def test_unauthorized_shows_reauth_hint(self, make_window, monkeypatch):
+        window = self.build(make_window, monkeypatch,
+                            antigravity_quota_result(status="unauthorized", models=[], error="http_401"))
+        button = window.antigravity_quota_button
+        assert button.isVisibleTo(window)
+        assert "re-auth" in button.text()
+        assert button.property("tier") == "warn"
+
+    def test_error_keeps_previous_numbers_and_notes_stale(self, make_window, monkeypatch):
+        window = self.build(make_window, monkeypatch,
+                            antigravity_quota_result(status="error", error="unreachable"))
+        button = window.antigravity_quota_button
+        assert button.text() == "4% used"
+        assert "Stale" in button.toolTip() and "unreachable" in button.toolTip()
+
+    def test_error_without_models_shows_error(self, make_window, monkeypatch):
+        window = self.build(make_window, monkeypatch,
+                            antigravity_quota_result(status="error", models=[], error="boom"))
+        button = window.antigravity_quota_button
+        assert button.text() == "error"
+        assert button.property("tier") == "critical"
+        assert "boom" in button.toolTip()
+
+    def test_click_forces_a_refresh(self, make_window, monkeypatch):
+        import antigravity_quota
+
+        calls = []
+        monkeypatch.setattr(
+            antigravity_quota, "get_quota",
+            lambda force=False: calls.append(force) or antigravity_quota_result(),
+        )
+        window = make_window()
+        calls.clear()
+        window.antigravity_quota_button.click()
+        assert calls[0] is True
+
+    def test_refresh_tick_updates_badge(self, make_window, monkeypatch):
+        import antigravity_quota
+
+        state = {"result": antigravity_quota_result(status="no_server", models=[], formatted="no server")}
+        monkeypatch.setattr(antigravity_quota, "get_quota", lambda force=False: state["result"])
+        window = make_window()
+        window.show()
+        assert not window.antigravity_quota_button.isVisibleTo(window)
+        state["result"] = antigravity_quota_result()
+        window.refresh()
+        assert window.antigravity_quota_button.isVisibleTo(window)
 
 
 def recent_project(name, path=None, modified_at=None):
@@ -1167,3 +1353,117 @@ class TestResumeCommand:
 
         monkeypatch.setattr(recent_projects.subprocess, "Popen", boom)
         assert recent_projects.resume_project(str(tmp_path)) is False
+
+class TestAICreditsListenerThreadHop:
+    """Same worker-thread problem as the Claude quota / OpenRouter listeners:
+    aicredits_credits callbacks arrive on a background thread."""
+
+    def run_in_thread(self, fn):
+        import threading
+
+        thread = threading.Thread(target=fn)
+        thread.start()
+        thread.join()
+        QApplication.processEvents()
+
+    def test_aicredits_listener_updates_on_gui_thread(self, make_window, monkeypatch):
+        import threading
+
+        import aicredits_credits
+
+        window = make_window()
+        seen = []
+
+        def fake_get_credits(force=False):
+            seen.append(threading.current_thread())
+            return {"status": "uninitialized", "balance_inr": None, "formatted": "..."}
+
+        monkeypatch.setattr(aicredits_credits, "get_credits", fake_get_credits)
+
+        self.run_in_thread(lambda: window._on_aicredits_updated({}))
+
+        assert seen == [threading.main_thread()]
+
+
+class TestAICreditsBadge:
+    """The ₹ badge mirrors the OpenRouter one; spend and request counts only
+    appear when a management key (akm-...) with usage:read is configured."""
+
+    def data(self, **overrides):
+        payload = {
+            "status": "ok",
+            "balance_inr": 496.06,
+            "formatted": "₹496.06",
+            "tier": "normal",
+            "spend_inr": 3.94,
+            "spend_today_inr": 3.94,
+            "requests": 15,
+            "requests_today": 15,
+            "tokens": 509374,
+            "error": None,
+        }
+        payload.update(overrides)
+        return payload
+
+    def test_shows_balance_spend_and_requests(self, make_window, monkeypatch):
+        import aicredits_credits
+
+        window = make_window()
+        monkeypatch.setattr(aicredits_credits, "get_credits", lambda force=False: self.data())
+        window._update_aicredits_badge()
+
+        button = window.aicredits_button
+        assert button.text() == "₹496.06"
+        assert button.property("tier") == "normal"
+        tip = button.toolTip()
+        assert "₹496.06" in tip
+        assert "₹3.94" in tip
+        assert "15" in tip
+        assert "509,374" in tip
+
+    def test_partial_shows_management_key_hint(self, make_window, monkeypatch):
+        import aicredits_credits
+
+        window = make_window()
+        monkeypatch.setattr(
+            aicredits_credits,
+            "get_credits",
+            lambda force=False: self.data(
+                status="partial",
+                spend_inr=None,
+                spend_today_inr=None,
+                requests=None,
+                requests_today=None,
+                tokens=None,
+            ),
+        )
+        window._update_aicredits_badge()
+
+        assert window.aicredits_button.text() == "₹496.06"
+        assert "management key" in window.aicredits_button.toolTip()
+
+    def test_missing_key_hides_badge_to_keep_header_narrow(self, make_window, monkeypatch):
+        import aicredits_credits
+
+        window = make_window()
+        monkeypatch.setattr(
+            aicredits_credits, "get_credits", lambda force=False: {"status": "no_key"}
+        )
+        window._update_aicredits_badge()
+
+        assert not window.aicredits_button.isVisibleTo(window)
+
+    def test_error_state_is_critical(self, make_window, monkeypatch):
+        import aicredits_credits
+
+        window = make_window()
+        monkeypatch.setattr(
+            aicredits_credits,
+            "get_credits",
+            lambda force=False: {"status": "error", "error": "boom"},
+        )
+        window._update_aicredits_badge()
+
+        button = window.aicredits_button
+        assert button.property("tier") == "critical"
+        assert "boom" in button.toolTip()

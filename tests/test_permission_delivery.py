@@ -1,5 +1,5 @@
 """Tests for permission_delivery.py, the single approval path shared by the
-popup, game window, Mission Control dashboard and Telegram bot."""
+popup, Mission Control dashboard and Telegram bot."""
 
 import json
 from pathlib import Path

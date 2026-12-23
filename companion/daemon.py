@@ -1,4 +1,4 @@
-"""Unified 24/7 Background Daemon entry point for Baymax."""
+"""Unified 24/7 Background Daemon entry point for Rafiq."""
 
 from pathlib import Path
 import sys

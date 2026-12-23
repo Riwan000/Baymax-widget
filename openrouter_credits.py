@@ -1,4 +1,4 @@
-"""OpenRouter credits and balance tracker for AI Sessions & Baymax Companion.
+"""OpenRouter credits and balance tracker for AI Sessions & Rafiq Companion.
 
 Fetches real-time account balance from https://openrouter.ai/api/v1/credits
 (total_credits - total_usage) in a non-blocking background thread with in-memory

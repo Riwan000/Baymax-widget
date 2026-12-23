@@ -1,4 +1,4 @@
-"""Configuration manager for Baymax Telegram Companion.
+"""Configuration manager for Rafiq Telegram Companion.
 
 Stores bot token and authorized user ID locally in companion/data/config.json.
 """
