@@ -472,7 +472,7 @@ document.querySelectorAll("nav button").forEach(b => b.onclick = () => {
   if (b.dataset.view === "brain") loadMemory();
   if (b.dataset.view === "todo") loadTodos();
 if (b.dataset.view === "pos") loadPos();
-  if (b.dataset.view === "radar") loadHistory();
+  if (b.dataset.view === "radar") { checkRead(); loadHistory(); }
   if (b.dataset.view === "system") loadSystemLogs();
 });
 

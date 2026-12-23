@@ -43,7 +43,11 @@ export function readPrompt(entry) {
   let blocker = "";
   if (!answerable) blocker = IN_TERMINAL;
   else if (!text) blocker = "The text of this request is missing, so it can't be approved here.";
-  else if (entry.alert_cut !== false) blocker = "Only part of this request can be shown, so it can't be approved here.";
+  else if (entry.alert_cut !== false) {
+    // The server's own words, because they also say where else it can be answered, if anywhere.
+    const notice = typeof entry.cut_notice === "string" ? entry.cut_notice : "";
+    blocker = notice || "Only part of this request can be shown, so it can't be approved here.";
+  }
   return {
     // The text is part of the identity: should it ever change under the same
     // prompt id, that is a new prompt to the reader.

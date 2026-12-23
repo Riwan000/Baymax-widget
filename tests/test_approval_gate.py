@@ -468,6 +468,28 @@ class TestPopup:
         assert QApplication.focusWidget() is card._text_view  # not another card's button
 
 
+def screen(x, width, height, scale=1):
+    return {"name": f"at{x}", "x": x, "y": 0, "width": width, "height": height,
+            "logicalDpi": 96, "logicalBaseDpi": 96, "dpr": scale}
+
+
+@pytest.mark.parametrize("screens", [
+    [screen(0, 426, 800)], [screen(0, 640, 360)], [screen(0, 683, 384)], [screen(0, 800, 600)],
+    [screen(0, 1280, 720)], [screen(0, 1920, 1080)],
+    [screen(0, 1000, 800), screen(1000, 1000, 800)],
+    [screen(0, 1920, 1080), screen(1920, 1920, 1080)],
+], ids=["426", "640", "683", "800", "1280", "1920", "two", "two scaled differently"])
+def test_the_popup_fits_every_screen(screens, tmp_path, request):
+    scaled = {"QT_SCREEN_SCALE_FACTORS": "at0=1.5;at1920=1"} if "differently" in request.node.name else {}
+    (tmp_path / "screens.json").write_text(json.dumps({"screens": screens}), encoding="utf-8")
+    result = subprocess.run(
+        [sys.executable, str(ROOT / "tests" / "popup_probe.py")],
+        capture_output=True, text=True, encoding="utf-8", timeout=120, cwd=tmp_path,
+        env={**os.environ, **scaled, "QT_QPA_PLATFORM": "offscreen:configfile=screens.json", "PYTHONIOENCODING": "utf-8"},
+    )
+    assert result.returncode == 0, result.stdout + result.stderr[-2000:]
+
+
 def test_only_delivery_writes_answers():
     """A second way to write one would go around every rule above."""
     sources = [p for folder in ("ui", "companion", "scripts") for p in (ROOT / folder).rglob("*.py")]

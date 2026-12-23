@@ -364,6 +364,13 @@ test("Approve is missing whenever the request can't be fully shown or answered",
     assert.equal(h.posts().length, 0);
   }
   assert.equal(readPrompt(entry({ can_approve: false })).blocker, "Answer this one in the terminal.");
+  // The server knows where a cut request can be answered, if anywhere.
+  const cut = { alert_cut: true, cut_notice: "With no answer, it is denied." };
+  assert.equal(readPrompt(entry(cut)).blocker, "With no answer, it is denied.");
+  for (const cut_notice of [undefined, "", 5]) {
+    assert.match(readPrompt(entry({ alert_cut: true, cut_notice })).blocker, /can't be approved here/);
+  }
+  assert.equal(readPrompt(entry({ cut_notice: "stray" })).blocker, "");
 });
 
 test("Approve waits until the end of the request has been seen; Deny does not", async () => {

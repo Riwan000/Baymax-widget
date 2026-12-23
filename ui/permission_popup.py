@@ -28,13 +28,17 @@ it (e.g. remote buttons -> terminal only) is rebuilt. It closes
 automatically when all sessions are resolved.
 """
 
-from PySide6.QtCore import QPoint, QRect, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QRegion, QTextCursor, QTextOption
+import html
+import math
+
+from PySide6.QtCore import QPoint, QRect, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QFont, QPainter, QRegion, QTextCursor, QTextOption
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
     QHBoxLayout,
     QLabel,
+    QLayout,
     QPushButton,
     QScrollArea,
     QSizePolicy,
@@ -54,6 +58,7 @@ FAILURE_MESSAGES = {
 }
 TERMINAL_ONLY_TEXT = "Respond in the terminal."
 UNREAD_TEXT = "Scroll to the end to approve it."
+OFF_SCREEN_TEXT = "Move this window fully onto the screen to approve it."
 
 # Named one by one because Qt's own search leaves out fonts Windows does have,
 # and then draws nothing at all where, say, an Ethiopic or Cherokee letter is.
@@ -62,9 +67,14 @@ REQUEST_FONTS = [
     "Leelawadee UI", "Myanmar Text", "Mongolian Baiti", "Javanese Text", "MV Boli", "Microsoft New Tai Lue",
     "Microsoft Tai Le", "Microsoft Yi Baiti", "Microsoft Himalaya", "Sylfaen",
 ]
-REQUEST_TEXT_WIDTH = 440
+POPUP_WIDTH = 500
+REQUEST_TEXT_MIN_HEIGHT = 60
 REQUEST_TEXT_MAX_HEIGHT = 260
 SCREEN_MARGIN = 10
+CARD_SIDE_MARGIN = 10
+# What a card needs above and below its text.
+CARD_FRAME_HEIGHT = 130
+MAX_TOOL_CHARS = 20
 
 # The prompts whose end has been on screen. Not kept on the card: closing the
 # popup and opening it again builds new cards, and reading a long request twice
@@ -117,6 +127,101 @@ def _prompt_key(session):
     )
 
 
+class ElidedLabel(QLabel):
+    """One line that gives way instead of making everything around it wider.
+    A long folder name used to push the end of the request, and the buttons,
+    off the side of the popup."""
+
+    def __init__(self, text, parent=None):
+        super().__init__(text, parent)
+        self.setTextFormat(Qt.PlainText)
+        # A tooltip guesses at markup, and has no switch to turn that off.
+        self.setToolTip(html.escape(text) if "<" in text else text)
+
+    def minimumSizeHint(self):
+        return QSize(0, super().minimumSizeHint().height())
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setPen(self.palette().color(self.foregroundRole()))
+        shown = self.fontMetrics().elidedText(self.text(), Qt.ElideRight, self.width())
+        painter.drawText(self.rect(), Qt.AlignLeft | Qt.AlignVCenter | Qt.TextSingleLine, shown)
+
+
+class WrappingRow(QLayout):
+    """A row that carries on below when it runs out of width, so no button
+    ends up beyond the edge of a narrow popup."""
+
+    def __init__(self, spacing):
+        super().__init__()
+        self._items = []
+        self.setSpacing(spacing)
+        self.setContentsMargins(0, 0, 0, 0)
+
+    def addItem(self, item):
+        self._items.append(item)
+
+    def count(self):
+        return len(self._items)
+
+    def itemAt(self, index):
+        return self._items[index] if 0 <= index < len(self._items) else None
+
+    def takeAt(self, index):
+        return self._items.pop(index) if 0 <= index < len(self._items) else None
+
+    def expandingDirections(self):
+        return Qt.Orientations()
+
+    def hasHeightForWidth(self):
+        return True
+
+    def heightForWidth(self, width):
+        return self._place(QRect(0, 0, width, 0), move=False)
+
+    def minimumSize(self):
+        height = max((item.sizeHint().height() for item in self._items), default=0)
+        return QSize(0, height)
+
+    def sizeHint(self):
+        return self.minimumSize()
+
+    def setGeometry(self, rect):
+        super().setGeometry(rect)
+        self._place(rect, move=True)
+
+    def _place(self, rect, move):
+        x, y, line_height = rect.x(), rect.y(), 0
+        for item in self._items:
+            size = item.sizeHint().boundedTo(QSize(rect.width(), item.sizeHint().height()))
+            if x > rect.x() and x + size.width() > rect.x() + rect.width():
+                x, y, line_height = rect.x(), y + line_height + self.spacing(), 0
+            if move:
+                item.setGeometry(QRect(QPoint(x, y), size))
+            x += size.width() + self.spacing()
+            line_height = max(line_height, size.height())
+        return y + line_height - rect.y()
+
+
+def _is_on_the_glass(rect, screen):
+    """True if all of `rect` (global, seen from `screen`) is on some screen.
+
+    Compared in real pixels: Qt shrinks each screen by its own scaling but
+    leaves it where it was, so between two that are scaled differently it
+    reports a gap that isn't there."""
+    def real(area, of):
+        origin, scale = of.geometry().topLeft(), of.devicePixelRatio()
+        return QRectF(
+            origin.x() + (area.x() - origin.x()) * scale, origin.y() + (area.y() - origin.y()) * scale,
+            area.width() * scale, area.height() * scale,
+        ).toAlignedRect()
+
+    left = QRegion(real(rect, screen))
+    for other in QApplication.screens():
+        left = left.subtracted(QRegion(real(other.geometry(), other)))
+    return left.isEmpty()
+
+
 class RequestText(QTextEdit):
     """The request, as tall as it needs to be up to a limit, then scrolling.
 
@@ -124,7 +229,7 @@ class RequestText(QTextEdit):
     argument was off the edge of the card, and it guesses at markup, so a
     command with tags in it could hide part of itself."""
 
-    end_checked = Signal(bool)  # whether the last line is on screen right now
+    end_checked = Signal(str)  # what keeps the last line from being seen, or ""
 
     def __init__(self, text, parent=None):
         super().__init__(parent)
@@ -144,35 +249,43 @@ class RequestText(QTextEdit):
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.setPlainText(permission_delivery.force_left_to_right(text))
-        self._fit_height(REQUEST_TEXT_WIDTH)
+        self._max_height = REQUEST_TEXT_MAX_HEIGHT
+        self.fit_height(POPUP_WIDTH)
 
-    def _fit_height(self, width):
-        self.document().setTextWidth(width)
-        needed = int(self.document().size().height()) + 2
-        self.setFixedHeight(min(needed, REQUEST_TEXT_MAX_HEIGHT))
+    def set_max_height(self, height):
+        self._max_height = max(REQUEST_TEXT_MIN_HEIGHT, min(height, REQUEST_TEXT_MAX_HEIGHT))
+
+    def fit_height(self, width):
+        # On a copy: the text on screen is wrapped to leave room for its
+        # scrollbar, and wrapping it wider would hide the end of every line.
+        copy = self.document().clone()
+        copy.setTextWidth(width)
+        needed = int(copy.size().height()) + 2
+        self.setFixedHeight(min(needed, self._max_height))
 
     def paintEvent(self, event):
         super().paintEvent(event)
         self._check_timer.start(0)
 
     def _check_end(self):
-        self.end_checked.emit(self.is_end_on_screen())
+        self.end_checked.emit(self.what_hides_the_end())
 
-    def is_end_on_screen(self):
-        """True if all of the last line can be seen. The scrollbar alone can't
-        tell: the card may be below the fold of the list around it, or the
-        window dragged partly off the screen."""
+    def what_hides_the_end(self):
+        """"" if all of the last line can be seen, else what to do about it.
+        The scrollbar alone can't tell: the card may be below the fold of the
+        list around it, or the window dragged partly off the screen."""
         cursor = QTextCursor(self.document())
         cursor.movePosition(QTextCursor.End)
         line = self.cursorRect(cursor)
         view = self.viewport()
-        last_line = QRect(0, line.top(), view.width(), line.height())
+        # As wide as the widest line: if any of them is cut off at the side,
+        # this one stands in for it.
+        width = min(math.ceil(self.document().idealWidth()), view.width())
+        last_line = QRect(0, line.top(), width, line.height())
         if last_line.isEmpty() or not QRegion(last_line).subtracted(view.visibleRegion()).isEmpty():
-            return False
-        beyond_screens = QRegion(QRect(view.mapToGlobal(last_line.topLeft()), last_line.size()))
-        for screen in QApplication.screens():
-            beyond_screens = beyond_screens.subtracted(QRegion(screen.geometry()))
-        return beyond_screens.isEmpty()
+            return UNREAD_TEXT
+        on_glass = _is_on_the_glass(QRect(view.mapToGlobal(last_line.topLeft()), last_line.size()), self.screen())
+        return "" if on_glass else OFF_SCREEN_TEXT
 
     def keyPressEvent(self, event):
         # Qt only scrolls a read-only text to its ends with Ctrl held.
@@ -185,16 +298,19 @@ class RequestText(QTextEdit):
             super().keyPressEvent(event)
 
     def sizeHint(self):
-        return QSize(REQUEST_TEXT_WIDTH, self.height())
+        return QSize(POPUP_WIDTH, self.height())
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
         if event.size().width() != event.oldSize().width():
-            self._fit_height(self.viewport().width())
+            self.fit_height(self.viewport().width())
 
 
 class PermissionCard(QFrame):
-    """Single card representing one session that needs permission."""
+    """Single card representing one session that needs permission. Nothing in
+    it may insist on a width: the popup decides that, by the screen."""
+
+    height_changed = Signal()
 
     def __init__(self, session, parent=None):
         super().__init__(parent)
@@ -216,7 +332,7 @@ class PermissionCard(QFrame):
         """)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(10, 8, 10, 10)
+        layout.setContentsMargins(CARD_SIDE_MARGIN, 8, CARD_SIDE_MARGIN, 10)
         layout.setSpacing(6)
 
         # --- Header row ---
@@ -228,14 +344,15 @@ class PermissionCard(QFrame):
         alert_icon.setFixedSize(14, 14)
         header.addWidget(alert_icon)
 
-        project = QLabel(session.project)
+        project = ElidedLabel(str(session.project))
         project.setFont(QFont("Segoe UI", 10, QFont.DemiBold))
         project.setStyleSheet("color: #f0fdf4;")
         header.addWidget(project)
+        self._project_label = project
 
         header.addStretch()
 
-        tool_badge = QLabel(f"[{session.tool}]")
+        tool_badge = QLabel(f"[{str(session.tool)[:MAX_TOOL_CHARS]}]")
         tool_badge.setFont(QFont("Segoe UI", 9))
         tool_badge.setStyleSheet(
             "color: #a7f3d0; background: rgba(0, 168, 107, 24);"
@@ -258,9 +375,7 @@ class PermissionCard(QFrame):
         layout.addWidget(self._cut_label)
 
         # --- Button row ---
-        btn_row = QHBoxLayout()
-        btn_row.setSpacing(6)
-        btn_row.setAlignment(Qt.AlignLeft)
+        btn_row = WrappingRow(spacing=6)
 
         self._error_label = QLabel("")
         self._error_label.setWordWrap(True)
@@ -274,14 +389,12 @@ class PermissionCard(QFrame):
                 choices = [t for t in choices if not permission_delivery.approves(session, t)]
             self._add_choice_buttons(btn_row, choices)
             if self._is_cut and permission_delivery.asks_in_terminal(session):
-                btn_row.addStretch()
                 self._add_focus_button(btn_row)
         else:
             notice = QLabel(TERMINAL_ONLY_TEXT)
             notice.setFont(QFont("Segoe UI", 9))
             notice.setStyleSheet("color: #fbbf24;")
             btn_row.addWidget(notice)
-            btn_row.addStretch()
             self._add_focus_button(btn_row)
 
         layout.addLayout(btn_row)
@@ -291,6 +404,7 @@ class PermissionCard(QFrame):
         # its coming and going never moves a button under the pointer - not on
         # this card, nor on the ones below it.
         self._hint_label = QLabel(UNREAD_TEXT)
+        self._hint_label.setWordWrap(True)
         self._hint_label.setFont(QFont("Segoe UI", 8))
         self._hint_label.setStyleSheet("color: #fbbf24;")
         policy = self._hint_label.sizePolicy()
@@ -317,14 +431,23 @@ class PermissionCard(QFrame):
         for token, btn in self._choice_buttons:
             btn.setEnabled(not self._resolved and not self._is_held_back(token))
 
-    def _on_end_checked(self, on_screen):
+    def fit_into(self, width, max_height):
+        # So that on a low screen the text and its buttons still fit together.
+        self._text_view.set_max_height(max_height - CARD_FRAME_HEIGHT)
+        # The height of the text depends on its width, and the popup needs that
+        # before the layout gets around to telling the text.
+        self._text_view.fit_height(width - 2 * CARD_SIDE_MARGIN)
+
+    def _on_end_checked(self, obstacle):
         if not self._waits_for_reading():
             return
-        if on_screen:
+        if not obstacle:
             self._read = True
             _read_prompts.add(self.key)
             self._update_buttons()
-        self._hint_label.setVisible(not on_screen)
+        else:
+            self._hint_label.setText(obstacle)
+        self._hint_label.setVisible(bool(obstacle))
 
     def _add_focus_button(self, btn_row):
         focus_btn = QPushButton("Focus terminal")
@@ -350,7 +473,7 @@ class PermissionCard(QFrame):
         if not permission_delivery.focus_terminal(self.session):
             self._error_label.setText("Couldn't find this session's terminal window.")
             self._error_label.show()
-            self.adjustSize()
+            self.height_changed.emit()
 
     def _add_choice_buttons(self, btn_row, choices):
         for token in choices:
@@ -432,7 +555,7 @@ class PermissionCard(QFrame):
             message = FAILURE_MESSAGES.get(result.status) or f"Delivery failed: {result.detail}"
         self._error_label.setText(message)
         self._error_label.show()
-        self.adjustSize()
+        self.height_changed.emit()
 
 
 class CardList(QScrollArea):
@@ -447,14 +570,18 @@ class CardList(QScrollArea):
         self.setStyleSheet("QScrollArea { background: transparent; border: none; }")
         self.setFixedHeight(0)  # until fit(); keeps minimumHeight() the real height
 
-    def fit(self, max_height):
-        content = self.widget()
-        content.layout().activate()
-        needed = content.sizeHint()
-        overflow = needed.height() > max_height
-        bar = self.verticalScrollBar().sizeHint().width() if overflow else 0
-        self.setFixedHeight(min(needed.height(), max_height))
-        self.setMinimumWidth(needed.width() + bar)
+    def _height_at(self, width, max_height):
+        layout = self.widget().layout()
+        for i in range(layout.count()):
+            layout.itemAt(i).widget().fit_into(width, max_height)
+        layout.activate()
+        return layout.totalHeightForWidth(width) if layout.hasHeightForWidth() else layout.totalSizeHint().height()
+
+    def fit(self, width, max_height):
+        needed = self._height_at(width, max_height)
+        if needed > max_height:
+            needed = self._height_at(width - self.verticalScrollBar().sizeHint().width(), max_height)
+        self.setFixedHeight(min(needed, max_height))
 
 
 class PermissionPopup(QWidget):
@@ -464,8 +591,6 @@ class PermissionPopup(QWidget):
         super().__init__(parent)
         self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
         self.setAttribute(Qt.WA_TranslucentBackground)
-        self.setMinimumWidth(320)
-        self.setMaximumWidth(540)
 
         self._root = QWidget(self)
         self._root.setObjectName("permRoot")
@@ -539,22 +664,30 @@ class PermissionPopup(QWidget):
         for s in sessions:
             if s.display_status == "permission" and s.session_id not in self._cards:
                 card = PermissionCard(s)
+                card.height_changed.connect(self._fit_to_screen)
                 self._cards[s.session_id] = card
                 self._cards_layout.addWidget(card)
         self._fit_to_screen()
 
-    def _fit_to_screen(self):
+    def _fit_to_screen(self, screen=None):
         """Sizes the window to its cards, but never past the screen: buttons
-        below the edge could not be reached at all."""
-        screen = self.screen() or QApplication.primaryScreen()
+        beyond the edge could not be reached at all."""
+        screen = screen or self.screen() or QApplication.primaryScreen()
         if screen is None:
             self.adjustSize()
             return
         avail = screen.availableGeometry()
         before = self.size()
+        # Fixed, because Qt otherwise caps a window at two thirds of its screen
+        # and lets what is inside stick out at the side.
+        width = min(POPUP_WIDTH, avail.width() - 2 * SCREEN_MARGIN)
+        self.setFixedWidth(width)
         self._layout.activate()
         title_height = self._layout.totalSizeHint().height() - self._card_list.minimumHeight()
-        self._card_list.fit(max(120, avail.height() - 2 * SCREEN_MARGIN - title_height))
+        margins = self._layout.contentsMargins()
+        self._card_list.fit(
+            width - margins.left() - margins.right(), max(120, avail.height() - 2 * SCREEN_MARGIN - title_height)
+        )
         self.adjustSize()
         # Only after it grew: this runs every second, and must not pull back a
         # window the user has dragged partly off the screen.
@@ -599,13 +732,13 @@ class PermissionPopup(QWidget):
 
     def position_above(self, x, y, width=190):
         """Position the popup above the Rafiq avatar."""
-        self._fit_to_screen()
         center_x = x + (width // 2)
         screen = (
             QApplication.screenAt(QPoint(int(center_x), int(y)))
             or QApplication.primaryScreen()
         )
         avail = screen.availableGeometry() if screen else None
+        self._fit_to_screen(screen)
 
         w = self.width()
         h = self.height()

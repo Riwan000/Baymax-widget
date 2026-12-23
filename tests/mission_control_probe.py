@@ -125,8 +125,7 @@ def check_short_request_is_read_once_shown():
     page.push(session())
     # Behind another tab it has no height, which must not count as "it fits".
     assert page.js("document.querySelector('.approve').disabled")
-    page.show_tab("radar")
-    page.push(session())
+    page.show_tab("radar")  # and no snapshot after it
     assert page.buttons() == BOTH
     assert HINT not in page.text()
     page.click(".approve")
