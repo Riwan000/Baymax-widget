@@ -4,6 +4,7 @@ import { createBuilding } from "./building.js";
 import { ringRadius, slotPlace, worldRadius } from "./layout.js";
 import { STATE } from "./palette.js";
 import { diffWorld, isActive } from "./state.js";
+import { createWorkers } from "./workers.js";
 
 const NIGHT = 0x061a14;
 const MAX_BEACONS = 512;
@@ -45,6 +46,10 @@ export function createScene(renderer) {
   scene.add(beacons);
 
   const buildings = new Map();
+  const workers = createWorkers(scene);
+  // Sessions with no project stand on the plaza and need a label there.
+  const plaza = { label: new THREE.Vector3(0, 3.6, 0) };
+  let gathering = null;
   let projects = new Map();
   let island = null;
   let radius = 0;
@@ -94,6 +99,8 @@ export function createScene(renderer) {
   // Returns true when buildings came or went, so the view needs framing again.
   function apply(model) {
     const change = diffWorld(projects, model);
+    workers.sync(model.projects, { arrived: projects.size === 0 });
+    gathering = model.projects.find(p => p.slot === null && p.sessions.length) ?? null;
     projects = change.next;
     for (const id of change.removed) {
       buildings.get(id).dispose();
@@ -127,7 +134,7 @@ export function createScene(renderer) {
 
   // Returns true while something still has to move.
   function animate(time, dt, calm) {
-    let busy = false;
+    let busy = workers.animate(dt, calm);
     let index = 0;
     for (const [id, project] of projects) {
       const building = buildings.get(id);
@@ -173,8 +180,14 @@ export function createScene(renderer) {
     return nearest;
   }
 
+  // Everything that carries a label: [project, where it stands].
+  function labelled() {
+    const all = [...projects.values()].map(project => [project, buildings.get(project.id).label]);
+    return gathering ? [...all, [gathering, plaza.label]] : all;
+  }
+
   return {
-    scene, buildings, apply, landmarks, animate, pick,
+    scene, buildings, workers, labelled, apply, landmarks, animate, pick,
     get projects() { return projects; },
     get radius() { return radius; },
   };

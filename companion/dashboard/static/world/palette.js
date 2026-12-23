@@ -11,6 +11,17 @@ export const STATE = {
   offline: { label: "offline", color: "#7b8f88" },
 };
 
+// Shell colours stay clear of the state colours above, so a host is never
+// mistaken for a state. The shapes are plain geometry, never vendor logos.
+export const HOSTS = {
+  claude: { label: "Claude Code", color: "#d97757", glyph: "diamond", headgear: "antenna" },
+  opencode: { label: "OpenCode", color: "#22d3ee", glyph: "hexagon", headgear: "fins" },
+  antigravity: { label: "Antigravity", color: "#6ea8ff", glyph: "triangle", headgear: "halo" },
+  cursor: { label: "Cursor", color: "#e879f9", glyph: "square", headgear: "visor" },
+  ollama: { label: "Ollama", color: "#a3e635", glyph: "circle", headgear: "ribs" },
+  unknown: { label: "Unknown", color: "#8a9a94", glyph: null, headgear: null },
+};
+
 export const TYPE_ACCENT = {
   startup: "#2ee6c8",
   client: "#7fb8ff",

@@ -33,7 +33,9 @@ from companion.dashboard.server import create_app  # noqa: E402
 
 PORT = 8797
 SETTLE_MS = 5000
-STATES = ("running", "permission", "editing", "thinking", "idle", "stale")
+STATES = ("running", "permission", "editing", "thinking", "idle", "stale", "done")
+HOSTS = ("claude", "opencode", "antigravity", "cursor", "ollama", "other")
+CREWS = (4, 1, 2, 5, 1, 3)
 NAMES = ("HireHoo", "widget", "restaurant_menu_optimiser", "Inferly", "openphysics", "code6", "Loadly")
 
 
@@ -42,18 +44,23 @@ def fake_world(count, live):
     projects = []
     for i in range(count):
         state = STATES[i % len(STATES)] if i < live else "offline"
-        session = {
-            "id": f"s{i}", "host": "claude", "model": "opus", "state": state, "tool": "",
-            "tokens": 0, "contextWindow": 0, "startedAt": now, "updatedAt": now,
-            "canApprove": False, "canFocus": False,
-        }
+        # A few projects have several agents, one more than there is room for.
+        crew = [] if state == "offline" else [
+            {
+                "id": f"s{i}-{n}", "host": HOSTS[(i + n) % len(HOSTS)], "model": "opus",
+                "state": state if n == 0 else STATES[(i + n) % len(STATES)], "tool": "",
+                "tokens": 0, "contextWindow": 0, "startedAt": now + n, "updatedAt": now,
+                "canApprove": False, "canFocus": False,
+            }
+            for n in range(CREWS[i % len(CREWS)])
+        ]
         projects.append({
             "id": f"c:/code/project-{i}", "name": NAMES[i] if i < len(NAMES) else f"project-{i}",
             "type": "default", "typeSource": "default",
             "stage": {**world_model.pick_stage(i % 9 + 1, None), "source": "harness"},
             "tokens": {"lifetime": 4_321_000 // (i + 1), "today": 0, "approximate": True},
             "slot": i, "state": state, "lastUsedAt": now - i,
-            "sessions": [session] if state != "offline" else [],
+            "sessions": crew,
         })
     return {"generatedAt": now, "projects": projects}
 

@@ -1,26 +1,30 @@
 // Orbit, zoom and fly-to. The angles are clamped so the world can't flip over
 // or be seen from underneath.
 import * as THREE from "./three.module.js";
+import { FACING } from "./layout.js";
 
 const MIN_POLAR = 0.25;
 const MAX_POLAR = 1.35;
-const HOME = { azimuth: 0.55, polar: 0.82 };
+const HOME = { azimuth: FACING, polar: 0.82 };
 const FOCUS_DISTANCE = 22;
 const MIN_DISTANCE = 12;
 const EASE_PER_SECOND = 4;
 const DRAG_SPEED = 0.005;
 const CLICK_SLOP = 5;
+const SETTLED = { azimuth: 0.0005, polar: 0.0005, distance: 0.03, panX: 0.3, panY: 0.3 };
 const EDGE_MARGIN = 0.06;
 // Kept clear above the highest point, for the label that stands there.
 const LABEL_ROOM = 0.12;
 
 export function createCamera(element, { onChange, onClick, onHover, reducedMotion }) {
   const camera = new THREE.PerspectiveCamera(36, 1, 0.5, 600);
-  const now = { azimuth: HOME.azimuth, polar: HOME.polar, distance: 60, target: new THREE.Vector3() };
-  const goal = { azimuth: HOME.azimuth, polar: HOME.polar, distance: 60, target: new THREE.Vector3() };
+  const now = { azimuth: HOME.azimuth, polar: HOME.polar, distance: 60, panX: 0, panY: 0, target: new THREE.Vector3() };
+  const goal = { azimuth: HOME.azimuth, polar: HOME.polar, distance: 60, panX: 0, panY: 0, target: new THREE.Vector3() };
   let landmarks = [];
   let reserved = 0;
   let homeDistance = 60;
+  // Pans slide the finished picture, in pixels, to centre it in the free area.
+  let homePan = { x: 0, y: 0 };
   let atHome = true;
 
   function pose(view) {
@@ -31,31 +35,46 @@ export function createCamera(element, { onChange, onClick, onHover, reducedMotio
       view.target.z + flat * Math.cos(view.azimuth),
     );
     camera.lookAt(view.target);
+    const { clientWidth: width, clientHeight: height } = element;
+    camera.setViewOffset(width, height, view.panX, view.panY, width, height);
     camera.updateMatrixWorld();
   }
 
-  // Tried out rather than derived: perspective, tilt and the panel's offset
-  // interact, and getting this wrong hides a building behind the panel.
-  function fits(distance) {
-    pose({ ...HOME, distance, target: new THREE.Vector3() });
-    const right = 1 - (2 * reserved) / element.clientWidth - EDGE_MARGIN;
+  // Where the landmarks land on screen from this distance, unpanned.
+  function extent(distance) {
+    pose({ ...HOME, distance, panX: 0, panY: 0, target: new THREE.Vector3() });
+    const box = new THREE.Box2();
     const point = new THREE.Vector3();
-    return landmarks.every(landmark => {
+    for (const landmark of landmarks) {
       point.copy(landmark).project(camera);
-      return point.x > -1 + EDGE_MARGIN && point.x < right &&
-        point.y > -1 + EDGE_MARGIN && point.y < 1 - EDGE_MARGIN - LABEL_ROOM;
-    });
+      box.expandByPoint(point);
+    }
+    return box;
   }
 
+  // Tried out rather than derived: perspective, tilt and the panel interact,
+  // and getting this wrong hides a building behind the panel.
   function measureHome() {
+    homePan = { x: reserved / 2, y: 0 };
+    if (!landmarks.length) return;
+    const free = {
+      left: -1 + EDGE_MARGIN, right: 1 - (2 * reserved) / element.clientWidth - EDGE_MARGIN,
+      bottom: -1 + EDGE_MARGIN, top: 1 - EDGE_MARGIN - LABEL_ROOM,
+    };
     let low = MIN_DISTANCE;
     let high = 500;
     for (let i = 0; i < 16; i++) {
       const middle = (low + high) / 2;
-      if (fits(middle)) high = middle;
+      const { min, max } = extent(middle);
+      if (max.x - min.x < free.right - free.left && max.y - min.y < free.top - free.bottom) high = middle;
       else low = middle;
     }
     homeDistance = high;
+    const { min, max } = extent(homeDistance);
+    homePan = {
+      x: ((min.x + max.x - free.left - free.right) / 4) * element.clientWidth,
+      y: (-(min.y + max.y - free.bottom - free.top) / 4) * element.clientHeight,
+    };
   }
 
   function goHome({ snap = false } = {}) {
@@ -64,13 +83,15 @@ export function createCamera(element, { onChange, onClick, onHover, reducedMotio
     goal.azimuth = HOME.azimuth + Math.round((now.azimuth - HOME.azimuth) / (Math.PI * 2)) * Math.PI * 2;
     goal.polar = HOME.polar;
     goal.distance = homeDistance;
+    goal.panX = homePan.x;
+    goal.panY = homePan.y;
     goal.target.set(0, 0, 0);
     if (snap || reducedMotion()) jump();
     onChange();
   }
 
   function jump() {
-    Object.assign(now, { azimuth: goal.azimuth, polar: goal.polar, distance: goal.distance });
+    Object.assign(now, { azimuth: goal.azimuth, polar: goal.polar, distance: goal.distance, panX: goal.panX, panY: goal.panY });
     now.target.copy(goal.target);
   }
 
@@ -78,6 +99,8 @@ export function createCamera(element, { onChange, onClick, onHover, reducedMotio
     atHome = false;
     goal.target.copy(point);
     goal.distance = Math.min(FOCUS_DISTANCE, homeDistance);
+    goal.panX = reserved / 2;
+    goal.panY = 0;
     if (reducedMotion()) jump();
     onChange();
   }
@@ -89,9 +112,6 @@ export function createCamera(element, { onChange, onClick, onHover, reducedMotio
     reserved = reservedPixels;
     const { clientWidth: width, clientHeight: height } = element;
     camera.aspect = width / height;
-    // Shifts the picture left, so its centre is the centre of the free area.
-    camera.setViewOffset(width, height, reserved / 2, 0, width, height);
-    camera.updateProjectionMatrix();
     measureHome();
     if (atHome) goHome({ snap });
     else pose(now);
@@ -101,9 +121,9 @@ export function createCamera(element, { onChange, onClick, onHover, reducedMotio
   function update(dt) {
     const step = 1 - Math.exp(-EASE_PER_SECOND * dt);
     let moving = false;
-    for (const key of ["azimuth", "polar", "distance"]) {
+    for (const key of ["azimuth", "polar", "distance", "panX", "panY"]) {
       const gap = goal[key] - now[key];
-      if (Math.abs(gap) > 0.0005 * (key === "distance" ? now.distance : 1)) moving = true;
+      if (Math.abs(gap) > SETTLED[key]) moving = true;
       now[key] += gap * step;
     }
     if (now.target.distanceTo(goal.target) > 0.01) moving = true;

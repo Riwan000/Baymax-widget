@@ -219,6 +219,20 @@ Mission Control is served by the widget at `http://127.0.0.1:8642` (`RAFIQ_DASHB
 
 **Open World** in the Workspace Console opens a 3D view of all your projects in its own window (or visit `http://127.0.0.1:8642/world`). Each project is a building. Its construction stage is the project's engineer-harness stage: a staked-out plot at stage 1, a blueprint at 4, a steel frame at 6, floors going up at 7, a finished building with trees at 9. A project without harness data is drawn at stage 7 and its label says "stage assumed". Lit windows mean a session is working there (from stage 7, when there are windows to light); at any stage the beacon takes the colour of what the session is doing, and a flashing red beacon means one needs your approval. Drag to turn, scroll to zoom, click a building to fly to it, and press Esc for the overview.
 
+Each live session is a robot in front of its building, the same character as the desktop companion. Its shell colour, chest shape and headgear show the tool: Claude Code is terracotta with an antenna, OpenCode is cyan with side fins, Antigravity is blue with a halo. Its screen shows the state:
+
+| Screen | State |
+|---|---|
+| Two lime eyes, hammering | running a tool |
+| Three blue dots | thinking |
+| Yellow eyes above a line of text, holding a crate | editing files |
+| `!` on red, arms waving | needs your approval |
+| Green tick, hopping | done |
+| Dark, sitting in its charging dock | idle |
+| `?` on a grey robot | no reply for a while |
+
+A building shows up to four robots; its label says how many more there are, and a session waiting for approval is always among the four (unless four others are waiting too). Sessions outside any known project stand on the plaza in the middle. With reduced motion turned on in Windows, the robots hold still and only their screens change.
+
 Buildings keep their place: new projects are added on the outside of the rings and never move existing ones. Set a project's type, stage or name, or hide it, in `companion/data/world.json`:
 
 ```json

@@ -112,7 +112,7 @@ function start(renderer) {
     // A lost context renders nothing; keep the last good picture instead.
     if (!contextLost) screen.show();
     stats.labels = labels.update({
-      projects: world.projects, buildings: world.buildings, camera: rig.camera,
+      places: world.labelled(), heads: world.workers.heads(), hiddenAt: world.workers.hiddenAt, camera: rig.camera,
       width: view.clientWidth, height: view.clientHeight, picked: new Set([hovered, selected]),
     });
     stats.frames += 1;
@@ -202,7 +202,7 @@ function start(renderer) {
       edges.top = Math.max(edges.top, corner.y);
     }
     return {
-      ...stats, edges, distance: rig.distance, radius: world.radius, buildings: world.buildings.size,
+      ...stats, edges, distance: rig.distance, radius: world.radius, buildings: world.buildings.size, workers: world.workers.count(),
       calls: renderer.info.render.calls, triangles: renderer.info.render.triangles,
       geometries: renderer.info.memory.geometries, textures: renderer.info.memory.textures,
       notice: $("notice").hidden ? "" : $("notice").textContent,

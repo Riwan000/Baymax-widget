@@ -4,6 +4,8 @@
 // prototype gave each part its own mesh, about 80 draw calls per building,
 // which is fine for 6 projects and hopeless for 100.
 import * as THREE from "./three.module.js";
+import { FACING } from "./layout.js";
+import { Parts, canvasTexture, solidMaterial } from "./parts.js";
 import { STAGE_NAME, STAGE_NOTE, TYPE_ACCENT } from "./palette.js";
 
 const WIDTH = 3.4;
@@ -11,6 +13,8 @@ const DEPTH = 3.0;
 const PLINTH = 0.3;
 const FLOOR = 1.1;
 const TAU = Math.PI * 2;
+// The part of the plot in front of the building, where the workers are.
+const YARD = { x: 3.4, z: 5, height: 2 };
 
 const COLOR = {
   steel: 0x8c9ba3, crane: 0xf2b632, wood: 0x8a5a36, paper: 0xf4f1e6, flag: 0xff7a2f,
@@ -19,68 +23,11 @@ const COLOR = {
   blueprint: 0x2a65b0, blueprintLine: 0xd6e8ff,
 };
 
-const solidMaterial = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.75 });
-
 // Stable per-project variety, so a building looks the same after a restart.
 function seedOf(text) {
   let hash = 2166136261;
   for (let i = 0; i < text.length; i++) hash = Math.imul(hash ^ text.charCodeAt(i), 16777619);
   return (hash >>> 0) / 4294967296;
-}
-
-class Parts {
-  constructor() {
-    this.items = [];
-  }
-
-  add(geometry, color, x = 0, y = 0, z = 0, rotation = null) {
-    const flat = geometry.index ? geometry.toNonIndexed() : geometry;
-    if (flat !== geometry) geometry.dispose();
-    if (rotation) flat.applyMatrix4(new THREE.Matrix4().makeRotationFromEuler(new THREE.Euler(...rotation)));
-    flat.translate(x, y, z);
-    this.items.push({ geometry: flat, color: new THREE.Color(color) });
-  }
-
-  box(color, w, h, d, x, y, z, rotation) {
-    this.add(new THREE.BoxGeometry(w, h, d), color, x, y, z, rotation);
-  }
-
-  pole(color, radius, height, x, y, z, sides = 6, rotation) {
-    this.add(new THREE.CylinderGeometry(radius, radius, height, sides), color, x, y, z, rotation);
-  }
-
-  merge() {
-    const count = this.items.reduce((sum, item) => sum + item.geometry.attributes.position.count, 0);
-    const position = new Float32Array(count * 3);
-    const normal = new Float32Array(count * 3);
-    const color = new Float32Array(count * 3);
-    let at = 0;
-    for (const item of this.items) {
-      const { position: p, normal: n } = item.geometry.attributes;
-      position.set(p.array, at * 3);
-      normal.set(n.array, at * 3);
-      for (let i = 0; i < p.count; i++) item.color.toArray(color, (at + i) * 3);
-      at += p.count;
-      item.geometry.dispose();
-    }
-    this.items = [];
-    const merged = new THREE.BufferGeometry();
-    merged.setAttribute("position", new THREE.BufferAttribute(position, 3));
-    merged.setAttribute("normal", new THREE.BufferAttribute(normal, 3));
-    merged.setAttribute("color", new THREE.BufferAttribute(color, 3));
-    return merged;
-  }
-}
-
-function canvasTexture(width, height, draw) {
-  const canvas = document.createElement("canvas");
-  canvas.width = width;
-  canvas.height = height;
-  draw(canvas.getContext("2d"), width, height);
-  const texture = new THREE.CanvasTexture(canvas);
-  texture.colorSpace = THREE.SRGBColorSpace;
-  texture.anisotropy = 4;
-  return texture;
 }
 
 // One tile is one window: a floor high and a sixth of the front wide. Walls
@@ -185,10 +132,11 @@ function addFrame(parts, from, top) {
 
 function addScaffold(parts, top) {
   const z = DEPTH / 2 + 0.32;
-  for (let i = 0; i <= 3; i++) {
-    parts.pole(COLOR.scaffold, 0.035, top - PLINTH, -WIDTH / 2 + 0.75 + i * 0.85, PLINTH + (top - PLINTH) / 2, z, 5);
+  // The gap in the middle is the door.
+  for (const x of [-1.45, -0.75, 0.75, 1.45]) {
+    parts.pole(COLOR.scaffold, 0.035, top - PLINTH, x, PLINTH + (top - PLINTH) / 2, z, 5);
   }
-  for (let y = PLINTH + FLOOR; y < top; y += FLOOR) parts.box(COLOR.plank, 2.75, 0.06, 0.34, -WIDTH / 2 + 2.02, y, z);
+  for (let y = PLINTH + FLOOR; y < top; y += FLOOR) if (y > PLINTH + FLOOR) parts.box(COLOR.plank, 3.1, 0.06, 0.34, 0, y, z);
 }
 
 function addRoof(parts, top, accent) {
@@ -199,8 +147,8 @@ function addRoof(parts, top, accent) {
 }
 
 function addDoor(parts, accent) {
-  parts.box(accent, 0.85, 1.05, 0.1, 0.9, PLINTH + 0.52, DEPTH / 2 + 0.03);
-  parts.box(COLOR.trim, 1.15, 0.1, 0.5, 0.9, PLINTH + 1.15, DEPTH / 2 + 0.2);
+  parts.box(accent, 0.85, 1.05, 0.1, 0, PLINTH + 0.52, DEPTH / 2 + 0.03);
+  parts.box(COLOR.trim, 1.15, 0.1, 0.5, 0, PLINTH + 1.15, DEPTH / 2 + 0.2);
 }
 
 function addTrees(parts) {
@@ -234,9 +182,10 @@ function craneJib(position) {
 }
 
 function siteBoard(parts, project, accent) {
-  const x = -WIDTH / 2 + 0.25;
-  const z = DEPTH / 2 + 0.75;
-  for (const side of [-0.55, 0.55]) parts.pole(COLOR.wood, 0.05, 1.9, x + side, 0.95, z);
+  // Beside the building and above the docks, so no worker stands in front.
+  const x = -WIDTH / 2 - 0.8;
+  const z = DEPTH / 2 + 0.1;
+  for (const side of [-0.55, 0.55]) parts.pole(COLOR.wood, 0.05, 2.5, x + side, 1.25, z);
   const texture = canvasTexture(320, 176, (ctx, w, h) => {
     ctx.fillStyle = "#f2efe4";
     ctx.fillRect(0, 0, w, h);
@@ -261,8 +210,8 @@ function siteBoard(parts, project, accent) {
       roughness: 0.9,
     }),
   );
-  board.position.set(x, 1.5, z + 0.06);
-  return { board, beacon: new THREE.Vector3(x + 0.55, 2.05, z) };
+  board.position.set(x, 2.1, z + 0.06);
+  return { board, beacon: new THREE.Vector3(x + 0.55, 2.65, z) };
 }
 
 export function createBuilding(project, place) {
@@ -274,8 +223,7 @@ export function createBuilding(project, place) {
   const parts = new Parts();
   const group = new THREE.Group();
   group.position.set(place.x, 0, place.z);
-  // Fronts face the plaza, where the workers will be.
-  group.rotation.y = place.angle + Math.PI;
+  group.rotation.y = FACING;
 
   if (stage <= 4) addStakes(parts);
   if (stage >= 2 && stage <= 5) {
@@ -325,6 +273,9 @@ export function createBuilding(project, place) {
 
   const height = stage >= 6 ? top : 1.2;
   const bounds = new THREE.Box3().setFromObject(solid);
+  for (const x of [-YARD.x, YARD.x]) {
+    bounds.expandByPoint(new THREE.Vector3(x, YARD.height, YARD.z).applyMatrix4(group.matrixWorld));
+  }
   return {
     group, facade, jib, accent, bounds,
     beacon: beacon.applyMatrix4(group.matrixWorld),
