@@ -12,14 +12,17 @@ DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 DB_PATH = DATA_DIR / "developer_profile.db"
 
 
-def get_connection(db_path=DB_PATH):
+def get_connection(db_path=None):
+    """Opens db_path, or the live DB_PATH when none is given."""
+    if db_path is None:
+        db_path = DB_PATH
     db_path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(db_path))
     conn.row_factory = sqlite3.Row
     return conn
 
 
-def init_db(db_path=DB_PATH):
+def init_db(db_path=None):
     """Creates the tables if they do not already exist."""
     conn = get_connection(db_path)
     cur = conn.cursor()
@@ -134,7 +137,7 @@ def init_db(db_path=DB_PATH):
     conn.close()
 
 
-def record_dna_item(category, name, detected_from="scan", confidence=1.0, db_path=DB_PATH):
+def record_dna_item(category, name, detected_from="scan", confidence=1.0, db_path=None):
     """Upserts a language, framework, or tool into the developer profile."""
     conn = get_connection(db_path)
     cur = conn.cursor()
@@ -149,7 +152,7 @@ def record_dna_item(category, name, detected_from="scan", confidence=1.0, db_pat
     conn.close()
 
 
-def get_dev_dna_profile(db_path=DB_PATH):
+def get_dev_dna_profile(db_path=None):
     """Returns a dictionary categorizing all discovered developer traits."""
     conn = get_connection(db_path)
     cur = conn.cursor()
@@ -167,7 +170,7 @@ def get_dev_dna_profile(db_path=DB_PATH):
     return profile
 
 
-def log_sleep_wake(date_str, wake_time=None, sleep_time=None, duration_hours=None, db_path=DB_PATH):
+def log_sleep_wake(date_str, wake_time=None, sleep_time=None, duration_hours=None, db_path=None):
     """Records daily wake/sleep cycle timestamps."""
     conn = get_connection(db_path)
     cur = conn.cursor()
@@ -183,7 +186,7 @@ def log_sleep_wake(date_str, wake_time=None, sleep_time=None, duration_hours=Non
     conn.close()
 
 
-def get_latest_sleep(db_path=DB_PATH):
+def get_latest_sleep(db_path=None):
     """Fetches the most recent circadian sleep entry."""
     conn = get_connection(db_path)
     cur = conn.cursor()
@@ -200,7 +203,7 @@ def get_latest_sleep(db_path=DB_PATH):
     return None
 
 
-def log_health_vitals(focus_mins=0, fatigue_score=None, water_logged=0, breaks_count=0, db_path=DB_PATH):
+def log_health_vitals(focus_mins=0, fatigue_score=None, water_logged=0, breaks_count=0, db_path=None):
     """Logs health vitals check-in."""
     conn = get_connection(db_path)
     cur = conn.cursor()
@@ -212,7 +215,7 @@ def log_health_vitals(focus_mins=0, fatigue_score=None, water_logged=0, breaks_c
     conn.close()
 
 
-def save_prompt_turn(prompt_text, refined_from_id=None, accepted_diff=None, quality_tag="standard", db_path=DB_PATH):
+def save_prompt_turn(prompt_text, refined_from_id=None, accepted_diff=None, quality_tag="standard", db_path=None):
     """Saves a prompt turn to the prompt vault for few-shot learning / LoRA dataset."""
     conn = get_connection(db_path)
     cur = conn.cursor()
@@ -226,7 +229,7 @@ def save_prompt_turn(prompt_text, refined_from_id=None, accepted_diff=None, qual
     return row_id
 
 
-def set_profile_value(key, value, db_path=DB_PATH):
+def set_profile_value(key, value, db_path=None):
     """Upserts a single key-value fact into user_profile."""
     conn = get_connection(db_path)
     cur = conn.cursor()
@@ -241,7 +244,7 @@ def set_profile_value(key, value, db_path=DB_PATH):
     conn.close()
 
 
-def get_profile_value(key, default=None, db_path=DB_PATH):
+def get_profile_value(key, default=None, db_path=None):
     """Retrieves a single profile value by key."""
     conn = get_connection(db_path)
     cur = conn.cursor()
@@ -251,7 +254,7 @@ def get_profile_value(key, default=None, db_path=DB_PATH):
     return row["value"] if row else default
 
 
-def get_full_profile(db_path=DB_PATH):
+def get_full_profile(db_path=None):
     """Retrieves the full dictionary of user_profile facts."""
     conn = get_connection(db_path)
     cur = conn.cursor()
@@ -261,7 +264,7 @@ def get_full_profile(db_path=DB_PATH):
     return {row["key"]: row["value"] for row in rows}
 
 
-def add_user_fact(category, fact, source="scan", confidence=1.0, db_path=DB_PATH):
+def add_user_fact(category, fact, source="scan", confidence=1.0, db_path=None):
     """Upserts a natural language learned fact about the user."""
     conn = get_connection(db_path)
     cur = conn.cursor()
@@ -275,7 +278,7 @@ def add_user_fact(category, fact, source="scan", confidence=1.0, db_path=DB_PATH
     conn.close()
 
 
-def get_user_facts(category=None, db_path=DB_PATH):
+def get_user_facts(category=None, db_path=None):
     """Retrieves list of all learned facts about the user."""
     conn = get_connection(db_path)
     cur = conn.cursor()
@@ -288,7 +291,7 @@ def get_user_facts(category=None, db_path=DB_PATH):
     return [{"id": row["id"], "category": row["category"], "fact": row["fact"], "source": row["source"]} for row in rows]
 
 
-def delete_user_fact(fact_id, db_path=DB_PATH):
+def delete_user_fact(fact_id, db_path=None):
     """Deletes a learned fact by id. Returns True if a row was removed."""
     conn = get_connection(db_path)
     cur = conn.cursor()
@@ -299,7 +302,7 @@ def delete_user_fact(fact_id, db_path=DB_PATH):
     return removed
 
 
-def get_sleep_history(days=14, db_path=DB_PATH):
+def get_sleep_history(days=14, db_path=None):
     """Returns the most recent sleep entries, oldest first (for charting)."""
     conn = get_connection(db_path)
     cur = conn.cursor()
@@ -320,7 +323,7 @@ def get_sleep_history(days=14, db_path=DB_PATH):
     ]
 
 
-def get_fatigue_history(limit=20, db_path=DB_PATH):
+def get_fatigue_history(limit=20, db_path=None):
     """Returns recent self-reported fatigue scores, oldest first."""
     conn = get_connection(db_path)
     cur = conn.cursor()
