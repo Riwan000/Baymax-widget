@@ -28,7 +28,7 @@ from PySide6.QtWebEngineWidgets import QWebEngineView  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 import uvicorn  # noqa: E402
 
-from companion import world_model, world_sources  # noqa: E402
+from companion import personal_os, world_model, world_sources  # noqa: E402
 from companion.dashboard.server import create_app  # noqa: E402
 
 PORT = 8797
@@ -36,10 +36,11 @@ SETTLE_MS = 5000
 STATES = ("running", "permission", "editing", "thinking", "idle", "stale", "done")
 HOSTS = ("claude", "opencode", "antigravity", "cursor", "ollama", "other")
 CREWS = (4, 1, 2, 5, 1, 3)
+TYPES = personal_os.VALID_PROJECT_TYPES
 NAMES = ("HireHoo", "widget", "restaurant_menu_optimiser", "Inferly", "openphysics", "code6", "Loadly")
 
 
-def fake_world(count, live):
+def fake_world(count, live, stage=0):
     now = time.time()
     projects = []
     for i in range(count):
@@ -56,8 +57,8 @@ def fake_world(count, live):
         ]
         projects.append({
             "id": f"c:/code/project-{i}", "name": NAMES[i] if i < len(NAMES) else f"project-{i}",
-            "type": "default", "typeSource": "default",
-            "stage": {**world_model.pick_stage(i % 9 + 1, None), "source": "harness"},
+            "type": TYPES[(i + i // len(TYPES)) % len(TYPES)], "typeSource": "manual",
+            "stage": {**world_model.pick_stage(stage or i % 9 + 1, None), "source": "harness"},
             "tokens": {"lifetime": 4_321_000 // (i + 1), "today": 0, "approximate": True},
             "slot": i, "state": world_model._summary_state(crew), "lastUsedAt": now - i,
             "sessions": crew,
@@ -118,6 +119,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--projects", type=int, default=30)
     parser.add_argument("--live", type=int, default=6)
+    parser.add_argument("--stage", type=int, default=0, help="put every project at this stage")
     parser.add_argument("--seconds", type=float, default=3)
     parser.add_argument("--shot", default="")
     parser.add_argument("--script", default="", help="JavaScript to run before measuring")
@@ -127,7 +129,7 @@ def main():
     # Never the real slot file: looking at the world must not rearrange it.
     world_sources.STATE_PATH = Path(tempfile.mkdtemp()) / "world_state.json"
     if not args.real:
-        model = fake_world(args.projects, args.live)
+        model = fake_world(args.projects, args.live, args.stage)
         world_sources.get_world = lambda: model
     server = uvicorn.Server(uvicorn.Config(create_app(port=PORT), host="127.0.0.1", port=PORT, log_level="error"))
     threading.Thread(target=server.run, daemon=True).start()

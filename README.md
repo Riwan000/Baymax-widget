@@ -265,6 +265,10 @@ The **Agents** panel on the right lists every live agent by project, with those 
 
 An agent waiting for approval shows its [whole request](#what-a-request-shows) (a file edit with its old and new text), with **Approve** and **Deny** below it. As everywhere, [you can only approve what you were shown](#you-can-only-approve-what-you-were-shown): **Approve** stays off until you have scrolled to the end of a long request, and isn't offered when the text was cut. The answer only counts for the text on screen: if the agent has moved on to another request, the click is refused and the new text is shown instead. When Rafiq is no longer able to pass the answer on, the panel says to answer in the terminal. "Always allow" stays in the desktop popup and the terminal.
 
+The building's style shows the project's type: a startup is a glass tower with neon corners, a client a stone office with columns and a flag, a side project a workshop with a pitched roof and a chimney, research a low lab with a dome and a dish, and a portfolio a gallery with a billboard. A project whose type isn't set gets a plain green block. The chimney only smokes, the dish only turns and the flag only waves while a session there is working or waiting for your approval.
+
+The crates beside a building are the tokens the project has used in total: the first crate is there from the first token, two mean 2,000, and each one after that means twice as many again (11 crates is about a million), up to 20. One crate per million would leave most projects with none. New crates drop in as the total grows. As on the label, it is an estimate: projects whose folders have the same name share a total.
+
 Buildings keep their place: new projects are added at the edge and never move existing ones. Set a project's type, stage or name, or hide it, in `companion/data/world.json`:
 
 ```json

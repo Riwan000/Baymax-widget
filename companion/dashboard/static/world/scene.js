@@ -1,6 +1,7 @@
 // The island and everything standing on it.
 import * as THREE from "./three.module.js";
 import { createBuilding } from "./building.js";
+import { createCrates } from "./crates.js";
 import { COLUMN_GAP, FACING, ROW_GAP, slotPlace, worldRadius } from "./layout.js";
 import { STATE } from "./palette.js";
 import { diffWorld, isActive } from "./state.js";
@@ -13,7 +14,6 @@ const LIGHT_EASE = 3;
 const STREET = { z: 7 };
 // The corners of the area where sessions without a project stand.
 const PLAZA = { reach: 4.2, height: 2.6 };
-const JIB_SPEED = 0.25;
 const WINDOW_LIGHT = { active: 1.5, idle: 0.35, offline: 0.03 };
 
 const flat = (geometry, color, y) => {
@@ -51,6 +51,7 @@ export function createScene(renderer) {
 
   const buildings = new Map();
   const workers = createWorkers(scene);
+  const crates = createCrates(scene);
   // Sessions with no project stand on the plaza and need a label there.
   const plaza = { label: new THREE.Vector3(0, 3.6, 0) };
   let gathering = null;
@@ -125,7 +126,8 @@ export function createScene(renderer) {
     }
     for (const project of [...change.added, ...change.reshaped]) place(project);
     const rebuilt = change.added.length + change.removed.length + change.reshaped.length > 0;
-    if (rebuilt) renderer.shadowMap.needsUpdate = true;
+    const restacked = crates.sync(projects);
+    if (rebuilt || restacked) renderer.shadowMap.needsUpdate = true;
     const next = worldRadius([...projects.values()].map(p => p.slot));
     if (next !== radius) layIsland(next);
     return rebuilt || hadGathering !== Boolean(gathering);
@@ -159,6 +161,9 @@ export function createScene(renderer) {
   // Returns true while something still has to move.
   function animate(time, dt, calm) {
     let busy = workers.animate(dt, calm);
+    const drops = crates.animate(dt, calm);
+    if (drops.busy) busy = true;
+    if (drops.landed) renderer.shadowMap.needsUpdate = true;
     let index = 0;
     for (const [id, project] of projects) {
       const building = buildings.get(id);
@@ -166,11 +171,9 @@ export function createScene(renderer) {
       const goal = active ? WINDOW_LIGHT.active : project.state === "offline" ? WINDOW_LIGHT.offline : WINDOW_LIGHT.idle;
       building.light += (goal - building.light) * (1 - Math.exp(-LIGHT_EASE * dt));
       if (Math.abs(goal - building.light) > 0.01) busy = true;
-      if (building.facade) building.facade.material.emissiveIntensity = building.light;
-      if (active && !calm) {
-        busy = true;
-        if (building.jib) building.jib.rotation.y += dt * JIB_SPEED;
-      }
+      building.setLight(building.light);
+      building.move(time, dt, active && !calm);
+      if (active && !calm) busy = true;
 
       const blocked = project.state === "permission";
       const pulse = calm || !active ? 0.5 : 0.5 + 0.5 * Math.sin(time * (blocked ? 9 : 2.5));
@@ -211,7 +214,7 @@ export function createScene(renderer) {
   }
 
   return {
-    scene, buildings, workers, labelled, apply, landmarks, animate, pick,
+    scene, buildings, workers, crates, labelled, apply, landmarks, animate, pick,
     get projects() { return projects; },
     get radius() { return radius; },
   };

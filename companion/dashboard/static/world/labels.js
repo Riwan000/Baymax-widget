@@ -2,7 +2,7 @@
 // sharp at any zoom.
 import { Vector3 } from "./three.module.js";
 import { placeLabels } from "./layout.js";
-import { STAGE_NAME, STAGE_NOTE, STATE, formatTokens } from "./palette.js";
+import { STAGE_NAME, STAGE_NOTE, STATE, TYPE_NAME, formatTokens } from "./palette.js";
 import { byLabelPriority, isActive } from "./state.js";
 
 const MAX_NAME = 26;
@@ -42,7 +42,7 @@ export function createLabels(container) {
 
   function write(label, project, full, detailed, hidden) {
     const crew = project.sessions.length;
-    const key = [project.name, project.state, project.stage?.id, project.stage?.source, project.tokens.lifetime, crew, hidden, full, detailed].join("|");
+    const key = [project.name, project.type, project.state, project.stage?.id, project.stage?.source, project.tokens.lifetime, crew, hidden, full, detailed].join("|");
     if (key === label.key) return;
     label.key = key;
     label.name.textContent = truncate(project.name);
@@ -51,7 +51,7 @@ export function createLabels(container) {
     label.more.hidden = !hidden;
     label.chip.style.color = STATE[project.state].color;
     label.detail.textContent = [
-      stageText(project.stage), crewText(crew, hidden),
+      TYPE_NAME[project.type], stageText(project.stage), crewText(crew, hidden),
       project.stage && `≈${formatTokens(project.tokens.lifetime)} tokens`,
     ].filter(Boolean).join(" · ");
     label.root.classList.toggle("full", full);

@@ -31,6 +31,10 @@ export const TYPE_ACCENT = {
   default: "#8fd9bd",
 };
 
+export const TYPE_NAME = {
+  startup: "startup", client: "client", side: "side project", research: "research", portfolio: "portfolio",
+};
+
 export const STAGE_NAME = {
   1: "discovery", 2: "requirements", 3: "PRD", 4: "design", 5: "foundation",
   6: "skeleton", 7: "building", 8: "prod-ready", 9: "stable",

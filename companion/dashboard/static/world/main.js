@@ -238,7 +238,7 @@ function start(renderer) {
       edges.top = Math.max(edges.top, corner.y);
     }
     return {
-      ...stats, edges, distance: rig.distance, radius: world.radius, buildings: world.buildings.size, workers: world.workers.count(),
+      ...stats, edges, distance: rig.distance, radius: world.radius, buildings: world.buildings.size, workers: world.workers.count(), crates: world.crates.count(),
       calls: renderer.info.render.calls, triangles: renderer.info.render.triangles,
       geometries: renderer.info.memory.geometries, textures: renderer.info.memory.textures,
       notice: $("notice").hidden ? "" : $("notice").textContent,
