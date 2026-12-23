@@ -411,8 +411,10 @@ def read_harness_stage(repo_path):
 
     try:
         marker_data = json.loads(marker.read_text(encoding="utf-8"))
-    except Exception:
-        return None
+    except (OSError, ValueError):
+        # The marker existing is what makes a project managed. Its content only
+        # adds the profile, so a half-written one must not lose the stage.
+        marker_data = {}
 
     state_dir = project_location.harness_state_dir(raw)
     state_data, is_current = (

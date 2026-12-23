@@ -88,14 +88,6 @@ def assign_slots(slots, project_ids):
     return result
 
 
-def compact_slots(slots, shown_ids):
-    """Closes gaps once empty slots outnumber shown projects, keeping order."""
-    shown = [pid for pid in sorted(slots, key=slots.get) if pid in shown_ids]
-    if len(slots) - len(shown) <= len(shown):
-        return dict(slots)
-    return {project_id: index for index, project_id in enumerate(shown)}
-
-
 def _session_entry(session, now):
     # No prompt, task, alert or tool detail: the payload stays free of user text.
     return {

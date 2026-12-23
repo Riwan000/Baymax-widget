@@ -62,12 +62,6 @@ def test_slots_never_move_and_gaps_are_reused():
     assert world_model.assign_slots({"z": 1}, ["n"]) == {"z": 1, "n": 0}
 
 
-def test_slots_compact_only_when_mostly_empty():
-    slots = {"a": 0, "b": 1, "c": 2, "d": 3}
-    assert world_model.compact_slots(slots, {"b", "d"}) == slots
-    assert world_model.compact_slots(slots, {"d"}) == {"d": 0}
-
-
 # --- Sources -----------------------------------------------------------------
 
 def session(cwd, session_id="s1", **over):
@@ -269,17 +263,92 @@ def test_a_failed_source_at_startup_does_not_rearrange_the_world(world):
     world_sources.reset_caches()
     everything, world["recent"] = world["recent"], []
     world["sessions"] = [session(folders[4])]
-    assert slots_of(world_sources.get_world(NOW)) == {"e": 4}
+    assert slots_of(world_sources.get_world(NOW)) == before
 
     world["recent"] = everything
     assert slots_of(world_sources.get_world(NOW)) == before
 
 
-def test_corrupt_slot_file_is_kept_as_evidence(world):
-    (world["tmp"] / "world_state.json").write_text('{"slots": {"x": 1, "y": 1}}', encoding="utf-8")
+def test_a_deleted_project_goes_but_keeps_its_place(world):
+    a, b = world["folder"]("a"), world["folder"]("b")
+    world["recent"] = [recent(a, NOW), recent(b, NOW - 5)]
+    world_sources.get_world(NOW)
+    a.rmdir()
+    world_sources.reset_caches()
+    world["recent"] = []
+    assert slots_of(world_sources.get_world(NOW)) == {"b": 1}
+    world["folder"]("a")
+    assert slots_of(world_sources.get_world(NOW)) == {"a": 0, "b": 1}
+
+
+@pytest.mark.parametrize("content", [b'{"slots": {"x": 1, "y": 1}}', b"\xff\xfe\x00bad", b"[]"])
+def test_corrupt_slot_file_is_kept_as_evidence(world, content):
+    (world["tmp"] / "world_state.json").write_bytes(content)
     world["recent"] = [recent(world["folder"]("a"))]
     assert slots_of(world_sources.get_world(NOW)) == {"a": 0}
-    assert len(list(world["tmp"].glob("world_state.corrupt-*.json"))) == 1
+    backups = list(world["tmp"].glob("world_state.corrupt-*.json"))
+    assert [b.read_bytes() for b in backups] == [content]
+
+
+def test_locked_slot_file_is_retried_and_never_overwritten(world, monkeypatch):
+    a, b = world["folder"]("a"), world["folder"]("b")
+    state = world["tmp"] / "world_state.json"
+    world["recent"] = [recent(a, NOW), recent(b, NOW - 5)]
+    before = slots_of(world_sources.get_world(NOW))
+    saved = state.read_bytes()
+
+    world_sources.reset_caches()
+    world["recent"] = [recent(b)]
+    real_read = Path.read_bytes
+
+    def locked(path):
+        if path == state:
+            raise PermissionError("in use")
+        return real_read(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "read_bytes", locked)
+        assert slots_of(world_sources.get_world(NOW)) == {"b": 0}
+    assert state.read_bytes() == saved
+    assert slots_of(world_sources.get_world(NOW)) == before
+
+
+def test_opencode_failing_at_startup_does_not_move_buildings(world):
+    only_opencode = [world["folder"](f"o{i}") for i in range(5)]
+    rows = [{"directory": str(f), "tokens": 1, "updated_at": NOW} for f in only_opencode]
+    world["opencode"] = rows
+    world["recent"] = [recent(world["folder"](n), NOW - 50) for n in "ab"]
+    before = slots_of(world_sources.get_world(NOW))
+
+    world_sources.reset_caches()
+    world["opencode"] = []
+    assert slots_of(world_sources.get_world(NOW)) == before
+    world["opencode"] = rows
+    assert slots_of(world_sources.get_world(NOW)) == before
+
+
+def test_history_locked_by_another_program_keeps_the_last_totals(world, monkeypatch):
+    world["recent"] = [recent(world["folder"]("a"))]
+    write_history(world, [("2026-01-01T00:00:00+00:00", "a", 100, 0)])
+    assert world_sources.get_world(NOW)["projects"][0]["tokens"]["lifetime"] == 100
+    write_history(world, [("2026-01-01T00:00:00+00:00", "a", 100, 50)])
+
+    def locked(path, today):
+        raise PermissionError("in use")
+
+    monkeypatch.setattr(world_sources, "_read_history", locked)
+    assert world_sources.get_world(NOW)["projects"][0]["tokens"]["lifetime"] == 100
+
+
+def test_malformed_session_only_loses_itself(world):
+    path = world["folder"]("a")
+    world["sessions"] = [
+        session(path, "odd", model=5, current_tool={"x": 1}),
+        session(path, "broken", updated_at="soon"),
+        session(path, "fine"),
+    ]
+    sessions = world_sources.get_world(NOW)["projects"][0]["sessions"]
+    assert [s["id"] for s in sessions] == ["odd", "fine"]
 
 
 def test_parallel_polls_never_share_a_slot(world):

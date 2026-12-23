@@ -38,8 +38,11 @@ def _resolve(path):
 
 
 def _is_git_dir(path):
-    # git ignores a `.git` folder that isn't a repository and keeps walking up.
-    return (path / "HEAD").is_file()
+    # Same test git applies. A linked worktree's dir borrows objects and refs.
+    return (path / "HEAD").is_file() and (
+        (path / "commondir").is_file()
+        or ((path / "objects").is_dir() and (path / "refs").is_dir())
+    )
 
 
 def _common_dir(git_dir):
@@ -52,19 +55,15 @@ def _common_dir(git_dir):
     return _resolve(git_dir / pointer) or git_dir
 
 
-def _git_dir_at(folder):
-    entry = folder / ".git"
+def _follow_git_file(entry):
+    """The git dir a `.git` file points to, or None if the link is broken."""
     try:
-        if entry.is_dir():
-            return entry if _is_git_dir(entry) else None
-        if not entry.is_file():
-            return None
         text = entry.read_text(encoding="utf-8").strip()
     except (OSError, ValueError):
         return None
     if not text.startswith("gitdir:"):
         return None
-    target = _resolve(folder / text[len("gitdir:"):].strip())
+    target = _resolve(entry.parent / text[len("gitdir:"):].strip())
     return target if target is not None and _is_git_dir(target) else None
 
 
@@ -74,9 +73,15 @@ def git_location(path):
     if start is None:
         return None
     for folder in (start, *start.parents):
-        git_dir = _git_dir_at(folder)
-        if git_dir is not None:
-            return folder, _common_dir(git_dir)
+        entry = folder / ".git"
+        if entry.is_file():
+            # git gives up on a broken link (a pruned worktree) instead of
+            # looking further up, so the harness treats it as not a repo.
+            git_dir = _follow_git_file(entry)
+            return (folder, _common_dir(git_dir)) if git_dir else None
+        # But it ignores a `.git` folder that isn't a repository.
+        if _is_git_dir(entry):
+            return folder, _common_dir(entry)
     return None
 
 

@@ -35,19 +35,17 @@ ROOT_CACHE_SECONDS = 300.0
 
 _lock = threading.RLock()
 _root_cache = {}       # raw path -> (checked_at, root or None)
-_history_cache = {}    # path, stat and day -> totals (one entry)
+_history_cache = {}    # path -> ((mtime, size, day), totals)
 _slots = None
-_compacted = False
 
 
 def reset_caches():
     """Forgets everything held in memory (tests, and a config reload)."""
-    global _slots, _compacted
+    global _slots
     with _lock:
         _root_cache.clear()
         _history_cache.clear()
         _slots = None
-        _compacted = False
 
 
 def _safely(label, read, fallback):
@@ -180,8 +178,6 @@ def _collect_projects(sessions, recent, pos_rows, opencode_rows):
         root = _root_of(session.cwd)
         if root is not None:
             _add_project(projects, root, session.updated_at)
-    for project in projects.values():
-        project["harness_type"] = _harness_type(project["root"])
     return projects
 
 
@@ -193,13 +189,13 @@ def _session_row(session):
         "id": session.session_id,
         "project_id": _project_id(root) if root is not None else "",
         "host": session.tool or "claude",
-        "model": status_store.short_model_label(session.model) if session.model else "",
+        "model": status_store.short_model_label(str(session.model)) if session.model else "",
         "status": session.display_status,
-        "current_tool": session.current_tool or "",
+        "current_tool": str(session.current_tool or ""),
         "tokens": session.tokens_in + session.tokens_out,
         "context_window": session.context_window,
-        "started_at": session.started_at,
-        "updated_at": session.updated_at,
+        "started_at": float(session.started_at),
+        "updated_at": float(session.updated_at),
         "can_approve": permission_delivery.is_remotely_answerable(session),
         # OpenCode rows have no terminal to bring forward.
         "can_focus": bool(session.shell_pid),
@@ -227,14 +223,23 @@ def history_totals(path=None, today=None):
     thousands of lines, so the result is kept until the file or day changes."""
     path = Path(path or status_store.HISTORY_CSV_PATH)
     today = today or datetime.now().date()
+    known = _history_cache.get(path)
     try:
         stat = path.stat()
-    except OSError:
+        key = (stat.st_mtime_ns, stat.st_size, today)
+        if known and known[0] == key:
+            return known[1]
+        totals = _read_history(path, today)
+    except FileNotFoundError:
         return {}
-    key = (str(path), stat.st_mtime_ns, stat.st_size, today)
-    if key in _history_cache:
-        return _history_cache[key]
+    except OSError:
+        # Open in Excel, say. Crates must not vanish until it is closed.
+        return known[1] if known else {}
+    _history_cache[path] = (key, totals)
+    return totals
 
+
+def _read_history(path, today):
     totals = {}
     with open(path, newline="", encoding="utf-8", errors="replace") as handle:
         for row in csv.DictReader(handle):
@@ -247,8 +252,6 @@ def history_totals(path=None, today=None):
             entry["lifetime"] += tokens
             if _local_day(row.get("timestamp")) == today:
                 entry["today"] += tokens
-    _history_cache.clear()
-    _history_cache[key] = totals
     return totals
 
 
@@ -265,22 +268,30 @@ def _opencode_totals(rows):
 # --- Slots -------------------------------------------------------------------
 
 def _load_slots(path):
+    """Saved slots, or None when the file is there but cannot be read now."""
     try:
-        text = path.read_text(encoding="utf-8")
+        text = path.read_bytes()
     except FileNotFoundError:
         return {}
+    except OSError:
+        logger.debug("Slot file is locked: %s", path, exc_info=True)
+        return None
     try:
         slots = json.loads(text)["slots"]
         clean = {k: v for k, v in slots.items() if type(v) is int and v >= 0}
         if len(set(clean.values())) != len(slots):
             raise ValueError("invalid or duplicate slots")
         return clean
-    except (ValueError, KeyError, TypeError, AttributeError):
-        # Keep the evidence: overwriting it would silently rearrange the world.
-        backup = path.with_name(f"{path.stem}.corrupt-{int(time.time())}.json")
-        logger.warning("Unreadable %s; keeping it as %s", path.name, backup.name)
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        pass
+    # Keep the evidence: overwriting it would silently rearrange the world.
+    backup = path.with_name(f"{path.stem}.corrupt-{int(time.time())}.json")
+    logger.warning("Unreadable %s; keeping it as %s", path.name, backup.name)
+    try:
         os.replace(path, backup)
-        return {}
+    except OSError:
+        return None
+    return {}
 
 
 def _save_slots(path, slots):
@@ -292,23 +303,41 @@ def _save_slots(path, slots):
     os.replace(temp, path)
 
 
-def _update_slots(ordered_ids, may_compact, path=None):
-    """Caller holds _lock: FastAPI runs polls on several threads, and two
-    interleaved load-assign-save rounds could give one slot to two projects."""
-    global _slots, _compacted
-    path = Path(path or STATE_PATH)
+def _remember_projects(projects):
+    """Adds every project that already has a slot and still exists on disk.
+
+    Transcripts expire, OpenCode's database gets locked, and Antigravity keeps
+    no list at all. Without this a building would come and go with them.
+    Caller holds _lock."""
+    global _slots
     if _slots is None:
-        _slots = _load_slots(path)
-    slots = _slots
-    # Once per run, so nothing moves while the user is looking.
-    if may_compact and not _compacted:
-        slots = world_model.compact_slots(slots, set(ordered_ids))
-        _compacted = True
-    slots = world_model.assign_slots(slots, ordered_ids)
+        _slots = _load_slots(Path(STATE_PATH))
+    for project_id in _slots or {}:
+        if project_id in projects:
+            continue
+        root = _root_of(project_id)
+        # A folder that has since joined another repo is that project now.
+        if root is not None and root.is_dir() and _project_id(root) == project_id:
+            _add_project(projects, root)
+
+
+def _update_slots(ordered_ids):
+    """Caller holds _lock: FastAPI runs polls on several threads, and two
+    interleaved load-assign-save rounds could give one slot to two projects.
+
+    Gaps are never closed automatically. A missing project cannot be told from
+    a source that failed quietly, and guessing wrong moves the user's buildings
+    for good."""
+    global _slots
+    if _slots is None:
+        # The file is locked. Placed for this poll only and never saved, so the
+        # real positions come back as soon as it can be read.
+        return world_model.assign_slots({}, ordered_ids)
+    slots = world_model.assign_slots(_slots, ordered_ids)
     if slots != _slots:
         # Used even if saving fails: this run stays stable either way.
         _slots = slots
-        _safely("slot save", lambda: _save_slots(path, slots), None)
+        _safely("slot save", lambda: _save_slots(Path(STATE_PATH), slots), None)
     return slots
 
 
@@ -324,21 +353,24 @@ def get_world(now=None):
             "recent projects",
             lambda: recent_projects.discover_recent_projects(limit=RECENT_LIMIT), [],
         )
-        pos_rows = _safely("personal os", personal_os.list_projects, None)
+        pos_rows = _safely("personal os", personal_os.list_projects, [])
         opencode_rows = _safely("opencode totals", opencode_sessions.query_token_totals, [])
         config = load_config()
 
-        projects = _collect_projects(sessions, recent, pos_rows or [], opencode_rows)
-        rows = [_session_row(s) for s in sessions]
+        # Checked one by one, so a malformed status file costs only its own row.
+        rows = [_safely("session", lambda s=s: _session_row(s), None) for s in sessions]
+        sessions = [s for s, row in zip(sessions, rows) if row is not None]
+        rows = [row for row in rows if row is not None]
+        projects = _collect_projects(sessions, recent, pos_rows, opencode_rows)
+        _remember_projects(projects)
         # Hiding a project hides its workers too, rather than orphaning them.
         rows = [r for r in rows if r["project_id"] not in config["hidden"]]
         shown = [p for p in projects.values() if p["id"] not in config["hidden"]]
+        for project in shown:
+            project["harness_type"] = _harness_type(project["root"])
 
         live_ids = {r["project_id"] for r in rows}
-        # A source that came back empty may just have failed; compacting then
-        # would throw away the slots of every project it should have listed.
-        complete = bool(recent) and pos_rows is not None
-        slots = _update_slots(world_model.order_projects(shown, live_ids), complete)
+        slots = _update_slots(world_model.order_projects(shown, live_ids))
 
         return world_model.build_world(
             projects=shown,

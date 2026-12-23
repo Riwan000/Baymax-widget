@@ -105,7 +105,19 @@ def test_plain_folder_is_its_own_project(tmp_path):
 def test_empty_git_folder_is_ignored_like_git_does(repos):
     fake = repos["main"] / "src" / "fake"
     (fake / ".git").mkdir(parents=True)
+    (fake / ".git" / "HEAD").write_text("ref: refs/heads/x", encoding="utf-8")
     assert project_location.git_location(fake)[0] == repos["main"]
+
+
+def test_pruned_worktree_is_not_a_repo_like_git_says(repos):
+    orphan = repos["main"] / "src" / "orphan"
+    orphan.mkdir()
+    (orphan / ".git").write_text("gitdir: C:/nowhere/worktrees/orphan", encoding="utf-8")
+    with pytest.raises(subprocess.CalledProcessError):
+        git(orphan, "rev-parse", "--git-common-dir")
+    assert project_location.git_location(orphan) is None
+    # Not that repo's worktree any more, but still inside the harness project.
+    assert project_location.project_root(orphan) == repos["main"]
 
 
 def _write_state(folder, text):
@@ -137,6 +149,12 @@ def test_stage_survives_a_half_written_state_file(tmp_path):
 
     _write_state(tmp_path, json.dumps({"currentStage": 7, "profile": "full"}))
     assert (read(str(tmp_path))["stage_id"], read(str(tmp_path))["source"]) == (7, "harness")
+
+
+def test_half_written_marker_keeps_the_stage(tmp_path):
+    (tmp_path / MARKER).write_text('{"schema', encoding="utf-8")
+    _write_state(tmp_path, json.dumps({"currentStage": 5}))
+    assert personal_os.read_harness_stage(str(tmp_path))["stage_id"] == 5
 
 
 def test_corrupt_state_that_was_never_readable_gives_no_stage(tmp_path):
