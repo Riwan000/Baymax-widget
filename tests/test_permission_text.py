@@ -437,10 +437,11 @@ class TestPopup:
         view = popup(session_for(ask("Bash", TWO_LINES)))._cards["p1"]._text_view
         assert view.verticalScrollBar().maximum() == 0
 
-    def test_a_cut_is_said_beside_the_buttons_which_stay(self, ask, popup):
-        card = popup(session_for(ask("Write", {"file_path": "a", "content": "x" * 50_000})))._cards["p1"]
-        assert card._cut_label.isVisible() and card._cut_label.text() == pd.CUT_WARNING
-        assert [b.text() for b in card._buttons] == ["Allow", "Deny"]
+    def test_a_cut_is_said_and_takes_allow_away(self, ask, popup):
+        session = session_for(ask("Write", {"file_path": "a", "content": "x" * 50_000}))
+        card = popup(session)._cards["p1"]
+        assert card._cut_label.isVisible() and card._cut_label.text() == pd.cut_notice(session)
+        assert [b.text() for b in card._buttons] == ["Deny", "Focus terminal"]
 
     def test_right_to_left_letters_do_not_reorder_a_command(self, ask, popup):
         text = ask("Bash", {"command": "rm א 1 ב && ls"})["alertFull"]
@@ -469,7 +470,7 @@ class TestTelegram:
         assert card["parse_mode"] == "HTML"
         assert f"<pre>{html.escape(text)}</pre>" in card["text"]
         assert "a&lt;b&gt;_c" in card["text"]
-        assert pd.CUT_WARNING not in card["text"]
+        assert "can't be approved" not in html.unescape(card["text"])
 
     @pytest.mark.parametrize("filler", ["x", "😀", "<"])
     def test_a_long_request_fits_one_message_and_says_it_was_cut(self, ask, filler):
@@ -480,9 +481,10 @@ class TestTelegram:
         assert len(plain.encode("utf-16-le")) // 2 <= 4096 - 400
         assert "start" in plain and " end" in plain
         assert "not shown" in plain
-        assert html.escape(pd.CUT_WARNING) in card["text"]
+        assert "can't be approved here" in plain
         data = [b.callback_data for row in card["reply_markup"].inline_keyboard for b in row]
-        assert any(d.startswith("perm:allow:") for d in data)
+        assert not any(d.startswith("perm:allow:") for d in data)
+        assert any(d.startswith("perm:deny:") for d in data)
 
     def test_a_cut_never_splits_a_spelled_out_character(self, ask):
         from companion.telegram_bridge.watcher import fit_request_text
@@ -526,5 +528,4 @@ class TestWebPages:
         style = re.search(r"\.alert \{[^}]*\}", page).group(0)
         for rule in ("white-space: pre-wrap", "overflow-wrap: anywhere", "unicode-bidi: isolate-override", "overflow: auto"):
             assert rule in style
-        assert "s.alert_cut" in page
-        assert pd.CUT_WARNING in page
+        assert "s.alert_cut === false" in page and "s.cut_notice" in page

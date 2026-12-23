@@ -294,6 +294,8 @@ def session_to_dict(s):
         "current_tool_detail": s.current_tool_detail,
         "alert": s.alert_full or s.alert,
         "alert_cut": permission_delivery.is_request_text_cut(s),
+        "cut_notice": permission_delivery.cut_notice(s) if permission_delivery.is_request_text_cut(s) else "",
+        "asks_in_terminal": permission_delivery.asks_in_terminal(s),
         "prompt_id": permission_delivery.prompt_fingerprint(s) if s.status == "permission" else "",
         # False for a Claude Code prompt no hook is waiting on: the page shows
         # "answer in the terminal" + focus instead of approve/deny.
@@ -631,12 +633,15 @@ def create_app(port=None, token=None):
             raise HTTPException(409, "this prompt is no longer pending - refresh and review the new one")
         if not permission_delivery.is_remotely_answerable(session):
             raise HTTPException(409, "this prompt can only be answered in the terminal")
+        if permission_delivery.approves(session, decision) and permission_delivery.is_request_text_cut(session):
+            raise HTTPException(409, permission_delivery.cut_notice(session))
         # deliver() waits up to ~2s for the hook to pick the answer up; keep
         # it off the event loop so the SSE stream and other requests stay live.
         result = await asyncio.to_thread(permission_delivery.deliver, session, decision)
         if not result.ok:
             code = 409 if result.status in (
-                permission_delivery.STATUS_EXPIRED, permission_delivery.STATUS_TERMINAL_ONLY
+                permission_delivery.STATUS_EXPIRED, permission_delivery.STATUS_TERMINAL_ONLY,
+                permission_delivery.STATUS_TEXT_CUT,
             ) else 502
             raise HTTPException(code, f"could not deliver decision: {result.status}: {result.detail}")
         return {"ok": True, "decision": decision}

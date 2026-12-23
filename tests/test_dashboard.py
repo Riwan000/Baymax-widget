@@ -497,7 +497,7 @@ def test_expired_claude_request_reports_terminal(test_env, monkeypatch):
     monkeypatch.setattr(permission_delivery, "CLAUDE_ACK_TIMEOUT_SECONDS", 0.1)
     status_dir = test_env["status_dir"]
     (status_dir / "cc.json").write_text(json.dumps({
-        "sessionId": "cc-3", "tool": "claude", "status": "permission", "project": "widget",
+        "sessionId": "cc-3", "tool": "claude", "status": "permission", "project": "widget", "alertFull": "Bash: ls",
         "alertChoices": ["allow", "deny"], "permRequestId": "d" * 32, "updatedAt": time.time(),
     }), encoding="utf-8")
     client = test_env["client"]

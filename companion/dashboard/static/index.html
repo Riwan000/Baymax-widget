@@ -74,7 +74,7 @@
   .btn.approve:hover { background: #00c97f; }
   .btn.ghost { background: transparent; border: 1px solid var(--line); color: #a7f3d0; }
   .btn.ghost:hover { background: rgba(0, 168, 107, .16); color: #ffffff; }
-  .btn.deny { background: #144636; }
+  .btn.deny { background: #144636; color: #f0fdf4; }
   .btn.deny:hover { background: #2c6b55; }
   .btn.sm { padding: 4px 9px; font-size: 12px; }
   .scale { display: flex; gap: 4px; flex-wrap: wrap; margin-top: 8px; }
@@ -97,7 +97,9 @@
     font-family: Consolas, monospace; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: min(320px, 45vh); overflow: auto;
     /* Every character stays in the order it is run in; Hebrew or Arabic letters alone could swap a command's parts. */
     direction: ltr; unicode-bidi: isolate-override; }
-  .cut { color: #fde047; font-size: 12.5px; font-weight: 500; }
+  .alert:focus-visible, .actions .btn:focus-visible { outline: 2px solid #5eead4; outline-offset: 2px; }
+  .cut, .unread { color: #fde047; font-size: 12.5px; font-weight: 500; }
+  .btn:disabled, .btn:disabled:hover { background: #0d4234; color: #7fbaa1; cursor: not-allowed; }
   .actions { grid-column: 1 / -1; display: flex; gap: 8px; align-items: center; }
   .empty { color: var(--muted-strong); text-align: center; padding: 40px 0; font-size: 13.5px; }
   .sys-wrap { display: grid; grid-template-columns: minmax(0, 1fr) 260px; gap: 14px; align-items: start; }
@@ -511,6 +513,49 @@ function renderVitals(v) {
 
 function fmtDur(sec) { sec = Math.max(0, Math.floor(sec)); const m = Math.floor(sec / 60), s = sec % 60; return m ? `${m}m ${s}s` : `${s}s`; }
 
+// Nobody approves a request they were not shown in full: Approve waits until
+// the end of the text has been on screen, and isn't there when a part is
+// missing. The server refuses the second kind too.
+const readPrompts = new Set();
+// The text is part of it: should it ever change under the same prompt, nobody has read the new one yet.
+const promptKey = s => JSON.stringify([s.prompt_id, s.alert]);
+const isWhole = s => s.alert_cut === false;
+// Scroll positions are fractional on scaled displays, so "the end" is a range.
+const END_SLACK_PX = 2;
+function isEndOnScreen(box) {
+  // Behind another tab it has no height, and would look like it fits.
+  if (document.visibilityState !== "visible" || box.clientHeight === 0) return false;
+  if (box.scrollTop + box.clientHeight < box.scrollHeight - END_SLACK_PX) return false;
+  // The page scrolls as well, and its header covers what passes under it.
+  const end = box.getBoundingClientRect().bottom - parseFloat(getComputedStyle(box).paddingBottom);
+  const lineHeight = 2 * parseFloat(getComputedStyle(box).fontSize);
+  const top = document.querySelector("header").getBoundingClientRect().bottom;
+  return end <= innerHeight + END_SLACK_PX && end - lineHeight >= top - END_SLACK_PX;
+}
+function checkRead() {
+  document.querySelectorAll("#sessionList .approve:disabled").forEach(btn => {
+    const row = btn.closest(".session");
+    if (!isEndOnScreen(row.querySelector(".alert"))) return;
+    readPrompts.add(btn.dataset.key);
+    btn.disabled = false;
+    row.querySelector(".unread").hidden = true;
+  });
+}
+// Captured, because scrolling inside a request doesn't bubble up to the page.
+document.addEventListener("scroll", checkRead, { capture: true, passive: true });
+document.addEventListener("visibilitychange", checkRead);
+addEventListener("resize", checkRead);
+
+// What had the focus, as [prompt, selector], so a rebuilt list can give it
+// back. A new request never inherits it: Enter would answer something unread.
+function focusedPart(list) {
+  const el = document.activeElement;
+  if (!list.contains(el)) return null;
+  const selector = [".alert", ".approve", ".deny", ".focus"].find(name => el.matches(name));
+  const box = el.closest(".session")?.querySelector(".alert");
+  return selector && box ? [box.dataset.key, selector] : null;
+}
+
 let lastSig = "";
 const STATUS_CLASSES = new Set(["running", "permission", "idle", "finished", "stale", "done"]);
 const statusClassFor = status => STATUS_CLASSES.has(status) ? status : "";
@@ -520,19 +565,25 @@ function renderSessions(sessions) {
   $("permBadge").innerHTML = perms ? `<span class="pill permission">${perms}</span>` : "";
   document.title = perms ? `(${perms}) Approval required — Workspace Console` : "Workspace Console";
   // Rebuild only on real changes, so buttons aren't replaced under the cursor mid-click
-  const sig = JSON.stringify(sessions.map(s => [s.id, s.status, s.task, s.current_tool_detail, s.alert, s.context_label, s.turn_started_at, s.prompt_id, s.can_approve, s.alert_cut]));
-  if (sig === lastSig) return;
+  const sig = JSON.stringify(sessions.map(s => [s.id, s.status, s.task, s.current_tool_detail, s.alert, s.context_label, s.turn_started_at, s.prompt_id, s.can_approve, s.alert_cut, s.cut_notice, s.asks_in_terminal]));
+  if (sig === lastSig) { checkRead(); return; }
   lastSig = sig;
   const list = $("sessionList");
   if (!sessions.length) { list.innerHTML = '<div class="empty">No active AI sessions.</div>'; return; }
   // Any session's change rebuilds the list; someone reading a long request must not be sent back to its top.
-  const scrolled = new Map([...list.querySelectorAll(".alert")].map(el => [el.dataset.prompt, el.scrollTop]));
+  const scrolled = new Map([...list.querySelectorAll(".alert")].map(el => [el.dataset.key, el.scrollTop]));
+  const focused = focusedPart(list);
+  const waiting = new Set(sessions.filter(s => s.status === "permission").map(promptKey));
+  readPrompts.forEach(key => { if (!waiting.has(key)) readPrompts.delete(key); });
   list.innerHTML = sessions.map(s => {
     // status lands in class attributes, so it is allow-listed, not just escaped:
     // an unknown value from a crafted status file simply gets no styling.
     const statusClass = statusClassFor(s.status);
     const start = Number(s.turn_started_at) || 0;
     const timer = s.status === "running" && start ? `<span class="timer" data-start="${start}"></span>` : "";
+    const key = promptKey(s), read = readPrompts.has(key);
+    const pin = `data-id="${esc(s.id)}" data-prompt="${esc(s.prompt_id)}" data-key="${esc(key)}"`;
+    const focusButton = `<button class="btn ghost focus" data-id="${esc(s.id)}" onclick="focusTerminal(this)">Focus terminal</button>`;
     return `<div class="session ${statusClass}">
       <div><span class="name">${esc(s.project)}</span>
         <span class="pill ${s.tool === "antigravity" ? "agy" : ""}">${esc(s.tool_label)}</span>
@@ -540,14 +591,20 @@ function renderSessions(sessions) {
       <div class="sub">${timer}</div>
       ${s.task ? `<div class="task" title="${esc(s.task)}">${esc(s.task)}</div>` : ""}
       <div class="meta">${s.current_tool ? esc(s.current_tool_detail || s.current_tool) : ""}${s.model ? `${s.current_tool ? " · " : ""}${esc(s.model)}` : ""}${s.context_label ? ` · ${esc(s.context_label)} ctx` : ""}</div>
-      ${s.status === "permission" ? `<div class="alert" data-prompt="${esc(s.prompt_id)}" tabindex="0">${esc(s.alert || "Approval required")}</div>
-        ${s.can_approve ? `<div class="actions"><button class="btn approve" data-id="${esc(s.id)}" data-prompt="${esc(s.prompt_id)}" data-decision="allow" onclick="decide(this)">Approve</button>
-        <button class="btn deny" data-id="${esc(s.id)}" data-prompt="${esc(s.prompt_id)}" data-decision="deny" onclick="decide(this)">Deny</button>${s.alert_cut ? `<span class="cut">⚠ Only part of this request is shown. To see all of it, answer in the terminal.</span>` : ""}</div>`
+      ${s.status === "permission" ? `<div class="alert" data-key="${esc(key)}" tabindex="0" role="region" aria-label="Request text">${esc(s.alert || "Approval required")}</div>
+        ${s.can_approve ? `<div class="actions">
+        ${isWhole(s) ? `<button class="btn approve" ${pin} data-decision="allow" onclick="decide(this)" ${read ? "" : "disabled"}>Approve</button>` : ""}
+        <button class="btn deny" ${pin} data-decision="deny" onclick="decide(this)">Deny</button>
+        ${isWhole(s) ? `<span class="unread" ${read ? "hidden" : ""}>Scroll to the end to approve it.</span>`
+          : `${s.asks_in_terminal === false ? "" : focusButton}<span class="cut">⚠ ${esc(s.cut_notice || "Only part of this request is shown, so it can't be approved here.")}</span>`}</div>`
         : `<div class="actions"><span class="sub">Respond in the terminal.</span>
-        <button class="btn ghost" data-id="${esc(s.id)}" onclick="focusTerminal(this)">Focus terminal</button></div>`}` : ""}
+        ${focusButton}</div>`}` : ""}
     </div>`;
   }).join("");
-  list.querySelectorAll(".alert").forEach(el => { el.scrollTop = scrolled.get(el.dataset.prompt) || 0; });
+  list.querySelectorAll(".alert").forEach(el => { el.scrollTop = scrolled.get(el.dataset.key) || 0; });
+  checkRead();
+  const box = focused && [...list.querySelectorAll(".alert")].find(el => el.dataset.key === focused[0]);
+  box?.closest(".session").querySelector(focused[1])?.focus({ preventScroll: true });
   tickTimers();
 }
 function tickTimers() {
@@ -713,7 +770,9 @@ async function setFatigue(n) {
 // escaping is decoded before an onclick runs, so a quote in an id would break
 // out of the string. prompt_id pins the click to the prompt that was shown.
 async function decide(btn) {
-  const { id, prompt, decision } = btn.dataset;
+  const { id, prompt, key, decision } = btn.dataset;
+  // Checked again here: a button that is off is only how this looks.
+  if (decision !== "deny" && !readPrompts.has(key)) { toast("Scroll to the end to approve it."); return; }
   try { await api(`/api/sessions/${encodeURIComponent(id)}/permission`, { method: "POST", body: JSON.stringify({ decision, prompt_id: prompt }) }); toast(decision === "allow" ? "Approved" : "Denied"); }
   catch (e) { toast("Failed: " + e.message); }
 }

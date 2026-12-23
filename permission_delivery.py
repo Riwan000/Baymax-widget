@@ -46,6 +46,9 @@ STATUS_TERMINAL_ONLY = "TERMINAL_ONLY"
 # The Claude Code hook stopped waiting (timed out, or was killed) before it
 # picked the answer up; the terminal prompt has taken over.
 STATUS_EXPIRED = "EXPIRED"
+# Part of the request is missing from the text people see. It can be denied,
+# never approved.
+STATUS_TEXT_CUT = "TEXT_CUT"
 STATUS_ERROR = "ERROR"
 
 TERMINAL_ONLY_MESSAGE = "This prompt can only be answered in the terminal."
@@ -58,6 +61,9 @@ ALWAYS = "always"
 # approval too, but it is never picked automatically for a generic "allow":
 # a remote one-tap approve must not silently widen into a standing grant.
 APPROVING_TOKENS = ("y", "yes", "allow", "always")
+# Everything else counts as approving, so a word nobody thought of is held back
+# rather than let through.
+_REFUSING_TOKENS = ("n", "no", "deny", "block", "never", "skip")
 _GENERIC_ALLOW_PREFERENCE = ("y", "yes", "allow")
 _GENERIC_DENY_PREFERENCE = ("n", "no", "deny", "block")
 _FALLBACK_CHOICES = ("y", "n")
@@ -78,8 +84,13 @@ FINGERPRINT_CHARS = 16
 # because the hooks must not import from here.
 HOOK_ALERT_LIMIT_CHARS = 2000
 
-# Shown beside the buttons of every surface that offers Approve on a cut text.
-CUT_WARNING = "Only part of this request is shown. To see all of it, answer in the terminal."
+_CUT_NOTICE = "Only part of this request is shown, so it can't be approved here. Answer it in the terminal when it asks there."
+# Antigravity's hook answers for the user: when nobody does, it says deny, and
+# its own prompt never comes. Pointing at a terminal would be a dead end.
+_CUT_NOTICE_NO_TERMINAL = (
+    "Only part of this request is shown, so it can't be approved. "
+    "Antigravity doesn't ask anywhere else: with no answer, it is denied."
+)
 
 # Same rule as sanitize_session_id() in both hooks: the ids the hooks write
 # never contain anything else, so a record that does was not written by them.
@@ -112,15 +123,40 @@ def is_remotely_answerable(session):
 def is_request_text_cut(session):
     """True if the text shown for this prompt may be only its beginning.
 
-    The rest could be anything ("...long harmless start; rm -rf x"), so a
-    surface should not offer Approve on it, or has to say so beside it.
-    Errs towards True: only an exact False from the hook means "whole". A
-    record without the hook's word is judged by its text, where a command that
-    really ends in "…", or is exactly as long as the limit, counts as cut."""
+    The rest could be anything ("...long harmless start; rm -rf x"), so
+    deliver() refuses to approve it, and no surface should offer to.
+    Errs towards True: only an exact False from the hook means "whole", and a
+    missing text was not shown at all. A record without the hook's word is
+    judged by its text, where a command that really ends in "…", or is exactly
+    as long as the limit, counts as cut.
+    Not noticed: what the Antigravity hook leaves out without a mark. It
+    describes a call ("Writing c.py") instead of listing its input."""
+    text = str(session.alert_full or session.alert or "")
+    if not text.strip():
+        return True
     if session.alert_cut is not None:
         return session.alert_cut is not False
-    text = str(session.alert_full or session.alert or "")
     return len(text) >= HOOK_ALERT_LIMIT_CHARS or text.rstrip().endswith("…")
+
+
+def asks_in_terminal(session):
+    """True if the prompt also comes up in the session's own terminal once
+    nobody has answered it here."""
+    return session.tool != "antigravity"
+
+
+def cut_notice(session):
+    """Why a cut text can't be approved, and what to do instead."""
+    return _CUT_NOTICE if asks_in_terminal(session) else _CUT_NOTICE_NO_TERMINAL
+
+
+def approves(session, token):
+    """True if answering with `token` lets the call run. For Antigravity that
+    is exactly what the response file will say."""
+    normalized = str(token or "").strip().lower()
+    if session.tool == "antigravity":
+        return normalized in APPROVING_TOKENS
+    return normalized not in _REFUSING_TOKENS
 
 
 def force_left_to_right(text):
@@ -252,7 +288,7 @@ def _write_antigravity_response(session, token):
     if path is None:
         return _result(STATUS_ERROR, "refusing unsafe session or request id", token)
 
-    decision = ALLOW if token in APPROVING_TOKENS else DENY
+    decision = ALLOW if approves(session, token) else DENY
     error = _write_response_file(path, {"decision": decision, "requestId": session.perm_request_id})
     if error:
         return _result(STATUS_ERROR, error, token)
@@ -315,6 +351,10 @@ def deliver(session, choice):
         token = resolve_token(session, choice)
         if token is None:
             return _result(STATUS_ERROR, f"choice {choice!r} does not match this prompt")
+        # Here and not only behind the buttons: a page or a Telegram card from
+        # before this rule still has its Approve, and a new surface may forget.
+        if approves(session, token) and is_request_text_cut(session):
+            return _result(STATUS_TEXT_CUT, cut_notice(session), token)
         if session.tool == "antigravity":
             return _write_antigravity_response(session, token)
         return _write_claude_response(session, token)

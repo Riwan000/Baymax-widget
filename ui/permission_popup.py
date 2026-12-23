@@ -5,8 +5,11 @@ directly from the desktop widget without switching to the terminal.
 Each card displays:
   - Session header (project name, tool badge, status dot)
   - The whole request, line breaks kept, scrolling inside the card when long
-  - A warning beside the buttons when only part of the request is shown
   - One button per parsed choice token (Allow / Deny / Always / Skip / …)
+
+Allow and Always stay off until the end of the request has been on screen, and
+aren't there at all when part of the request is missing from the text. Deny
+always works.
 
 Clicking a button hands the raw choice token to permission_delivery (via
 ui/permission_relay, off the GUI thread), which writes a nonce-bound response
@@ -25,8 +28,8 @@ it (e.g. remote buttons -> terminal only) is rebuilt. It closes
 automatically when all sessions are resolved.
 """
 
-from PySide6.QtCore import QPoint, QSize, Qt, QTimer
-from PySide6.QtGui import QColor, QFont, QTextOption
+from PySide6.QtCore import QPoint, QRect, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QFont, QRegion, QTextCursor, QTextOption
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
@@ -50,6 +53,7 @@ FAILURE_MESSAGES = {
     permission_delivery.STATUS_TERMINAL_ONLY: "This prompt requires response in the terminal.",
 }
 TERMINAL_ONLY_TEXT = "Respond in the terminal."
+UNREAD_TEXT = "Scroll to the end to approve it."
 
 # Named one by one because Qt's own search leaves out fonts Windows does have,
 # and then draws nothing at all where, say, an Ethiopic or Cherokee letter is.
@@ -61,6 +65,11 @@ REQUEST_FONTS = [
 REQUEST_TEXT_WIDTH = 440
 REQUEST_TEXT_MAX_HEIGHT = 260
 SCREEN_MARGIN = 10
+
+# The prompts whose end has been on screen. Not kept on the card: closing the
+# popup and opening it again builds new cards, and reading a long request twice
+# would eat into the 20 seconds its hook waits.
+_read_prompts = set()
 
 # Friendly labels for well-known choice tokens
 CHOICE_LABELS = {
@@ -94,6 +103,20 @@ def _choice_color(token):
     return CHOICE_COLORS.get(token.lower(), "#7fbaa1")
 
 
+def _request_text(session):
+    return str(session.alert_full or session.alert or "Approval required")
+
+
+def _prompt_key(session):
+    """What a card is about. The text is part of it: should it ever change
+    under the same prompt, nobody has read the new one yet."""
+    return (
+        permission_delivery.prompt_fingerprint(session),
+        _request_text(session),
+        permission_delivery.is_request_text_cut(session),
+    )
+
+
 class RequestText(QTextEdit):
     """The request, as tall as it needs to be up to a limit, then scrolling.
 
@@ -101,8 +124,16 @@ class RequestText(QTextEdit):
     argument was off the edge of the card, and it guesses at markup, so a
     command with tags in it could hide part of itself."""
 
+    end_checked = Signal(bool)  # whether the last line is on screen right now
+
     def __init__(self, text, parent=None):
         super().__init__(parent)
+        # Painting is what starts a look, so there is none before the layout is
+        # settled or while the card is hidden. The timer puts it after the
+        # painting, where the answer may change other widgets.
+        self._check_timer = QTimer(self)
+        self._check_timer.setSingleShot(True)
+        self._check_timer.timeout.connect(self._check_end)
         self.setReadOnly(True)
         self.setFrameShape(QFrame.NoFrame)
         font = QFont("Consolas", 9)
@@ -120,6 +151,39 @@ class RequestText(QTextEdit):
         needed = int(self.document().size().height()) + 2
         self.setFixedHeight(min(needed, REQUEST_TEXT_MAX_HEIGHT))
 
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        self._check_timer.start(0)
+
+    def _check_end(self):
+        self.end_checked.emit(self.is_end_on_screen())
+
+    def is_end_on_screen(self):
+        """True if all of the last line can be seen. The scrollbar alone can't
+        tell: the card may be below the fold of the list around it, or the
+        window dragged partly off the screen."""
+        cursor = QTextCursor(self.document())
+        cursor.movePosition(QTextCursor.End)
+        line = self.cursorRect(cursor)
+        view = self.viewport()
+        last_line = QRect(0, line.top(), view.width(), line.height())
+        if last_line.isEmpty() or not QRegion(last_line).subtracted(view.visibleRegion()).isEmpty():
+            return False
+        beyond_screens = QRegion(QRect(view.mapToGlobal(last_line.topLeft()), last_line.size()))
+        for screen in QApplication.screens():
+            beyond_screens = beyond_screens.subtracted(QRegion(screen.geometry()))
+        return beyond_screens.isEmpty()
+
+    def keyPressEvent(self, event):
+        # Qt only scrolls a read-only text to its ends with Ctrl held.
+        bar = self.verticalScrollBar()
+        if event.key() == Qt.Key_End:
+            bar.setValue(bar.maximum())
+        elif event.key() == Qt.Key_Home:
+            bar.setValue(bar.minimum())
+        else:
+            super().keyPressEvent(event)
+
     def sizeHint(self):
         return QSize(REQUEST_TEXT_WIDTH, self.height())
 
@@ -135,8 +199,11 @@ class PermissionCard(QFrame):
     def __init__(self, session, parent=None):
         super().__init__(parent)
         self.session = session
-        self.fingerprint = permission_delivery.prompt_fingerprint(session)
+        self.key = _prompt_key(session)
+        self._is_cut = permission_delivery.is_request_text_cut(session)
+        self._read = self.key in _read_prompts
         self._resolved = False
+        self._choice_buttons = []  # (token, button)
 
         self.setObjectName("permCard")
         self.setStyleSheet("""
@@ -179,15 +246,15 @@ class PermissionCard(QFrame):
         layout.addLayout(header)
 
         # --- Message text ---
-        msg_text = session.alert_full or session.alert or "Approval required"
-        self._text_view = RequestText(str(msg_text))
+        self._text_view = RequestText(_request_text(session))
+        self._text_view.end_checked.connect(self._on_end_checked)
         layout.addWidget(self._text_view)
 
-        self._cut_label = QLabel(permission_delivery.CUT_WARNING)
+        self._cut_label = QLabel(permission_delivery.cut_notice(session))
         self._cut_label.setWordWrap(True)
         self._cut_label.setFont(QFont("Segoe UI", 9, QFont.DemiBold))
         self._cut_label.setStyleSheet("color: #fbbf24;")
-        self._cut_label.setVisible(permission_delivery.is_request_text_cut(session))
+        self._cut_label.setVisible(self._is_cut)
         layout.addWidget(self._cut_label)
 
         # --- Button row ---
@@ -202,20 +269,64 @@ class PermissionCard(QFrame):
         self._error_label.hide()
 
         if permission_delivery.is_remotely_answerable(session):
-            self._add_choice_buttons(btn_row, session.alert_choices or ["y", "n"])
+            choices = session.alert_choices or ["y", "n"]
+            if self._is_cut:
+                choices = [t for t in choices if not permission_delivery.approves(session, t)]
+            self._add_choice_buttons(btn_row, choices)
+            if self._is_cut and permission_delivery.asks_in_terminal(session):
+                btn_row.addStretch()
+                self._add_focus_button(btn_row)
         else:
-            self._add_terminal_only_row(btn_row)
+            notice = QLabel(TERMINAL_ONLY_TEXT)
+            notice.setFont(QFont("Segoe UI", 9))
+            notice.setStyleSheet("color: #fbbf24;")
+            btn_row.addWidget(notice)
+            btn_row.addStretch()
+            self._add_focus_button(btn_row)
 
         layout.addLayout(btn_row)
         self._buttons = self.findChildren(QPushButton)
-        layout.addWidget(self._error_label)
 
-    def _add_terminal_only_row(self, btn_row):
-        notice = QLabel(TERMINAL_ONLY_TEXT)
-        notice.setFont(QFont("Segoe UI", 9))
-        notice.setStyleSheet("color: #fbbf24;")
-        btn_row.addWidget(notice)
-        btn_row.addStretch()
+        # Below the buttons, and with its room kept while it is hidden, so that
+        # its coming and going never moves a button under the pointer - not on
+        # this card, nor on the ones below it.
+        self._hint_label = QLabel(UNREAD_TEXT)
+        self._hint_label.setFont(QFont("Segoe UI", 8))
+        self._hint_label.setStyleSheet("color: #fbbf24;")
+        policy = self._hint_label.sizePolicy()
+        policy.setRetainSizeWhenHidden(self._waits_for_reading())
+        self._hint_label.setSizePolicy(policy)
+        self._hint_label.hide()
+        layout.addWidget(self._hint_label)
+        layout.addWidget(self._error_label)
+        self._update_buttons()
+
+    def _is_held_back(self, token):
+        return permission_delivery.approves(self.session, token) and (self._is_cut or not self._read)
+
+    def _waits_for_reading(self):
+        return not self._read and any(self._is_held_back(token) for token, _ in self._choice_buttons)
+
+    def look_again(self):
+        """For what happens without a repaint, such as dragging the window
+        back onto the screen."""
+        if self._waits_for_reading():
+            self._text_view.viewport().update()
+
+    def _update_buttons(self):
+        for token, btn in self._choice_buttons:
+            btn.setEnabled(not self._resolved and not self._is_held_back(token))
+
+    def _on_end_checked(self, on_screen):
+        if not self._waits_for_reading():
+            return
+        if on_screen:
+            self._read = True
+            _read_prompts.add(self.key)
+            self._update_buttons()
+        self._hint_label.setVisible(not on_screen)
+
+    def _add_focus_button(self, btn_row):
         focus_btn = QPushButton("Focus terminal")
         focus_btn.setFont(QFont("Segoe UI", 9, QFont.Bold))
         focus_btn.setCursor(Qt.PointingHandCursor)
@@ -289,17 +400,22 @@ class PermissionCard(QFrame):
                 """)
             btn.clicked.connect(lambda checked=False, t=token: self._on_choice(t))
             btn_row.addWidget(btn)
+            self._choice_buttons.append((token, btn))
             setattr(self, f"_btn_{token}", btn)
 
     def _on_choice(self, token):
-        if self._resolved:
+        # Checked again here: a button that is off is only how this looks.
+        if self._resolved or self._is_held_back(token):
             return
         self._resolved = True
         self._error_label.hide()
 
+        # Qt passes the focus of a button that is switched off to the next one
+        # that works, where a second Space would answer another request.
+        if any(btn.hasFocus() for _, btn in self._choice_buttons):
+            self._text_view.setFocus()
         # Disable all buttons immediately: one click = one delivery attempt.
-        for btn in self._buttons:
-            btn.setEnabled(False)
+        self._update_buttons()
 
         deliver_in_background(self.session, token, self._on_delivered)
 
@@ -309,9 +425,11 @@ class PermissionCard(QFrame):
         # Let the user retry (or go answer in the terminal) instead of leaving
         # a card that looks answered while the prompt is still waiting.
         self._resolved = False
-        for btn in self._buttons:
-            btn.setEnabled(True)
-        message = FAILURE_MESSAGES.get(result.status) or f"Delivery failed: {result.detail}"
+        self._update_buttons()
+        if result.status == permission_delivery.STATUS_TEXT_CUT:
+            message = result.detail
+        else:
+            message = FAILURE_MESSAGES.get(result.status) or f"Delivery failed: {result.detail}"
         self._error_label.setText(message)
         self._error_label.show()
         self.adjustSize()
@@ -460,9 +578,9 @@ class PermissionPopup(QWidget):
         # on the card can no longer work and it must turn terminal-only.
         changed = [
             sid for sid, card in self._cards.items()
-            if sid in pending
-            and permission_delivery.prompt_fingerprint(pending[sid]) != card.fingerprint
+            if sid in pending and _prompt_key(pending[sid]) != card.key
         ]
+        _read_prompts.intersection_update({_prompt_key(s) for s in pending.values()})
         to_remove = [sid for sid in list(self._cards) if sid not in pending] + changed
         for sid in to_remove:
             card = self._cards.pop(sid)
@@ -476,6 +594,8 @@ class PermissionPopup(QWidget):
             return
 
         self._fit_to_screen()
+        for card in self._cards.values():
+            card.look_again()
 
     def position_above(self, x, y, width=190):
         """Position the popup above the Rafiq avatar."""

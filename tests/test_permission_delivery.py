@@ -64,6 +64,7 @@ def write_record(status_dir, **fields):
         "project": "widget",
         "tool": "claude",
         "shellPid": 4242,
+        "alertFull": "Bash: ls",
         "updatedAt": time.time(),
     }
     record.update(fields)
@@ -311,6 +312,7 @@ def test_qt_relay_returns_result_on_gui_thread(monkeypatch):
 
 
 def test_popup_card_reenables_buttons_after_failed_delivery(monkeypatch):
+    from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication
 
     import ui.permission_popup as popup
@@ -319,7 +321,11 @@ def test_popup_card_reenables_buttons_after_failed_delivery(monkeypatch):
     captured = []
     monkeypatch.setattr(popup, "deliver_in_background",
                         lambda session, token, on_done: captured.append((token, on_done)))
-    card = popup.PermissionCard(make_session(alert_choices=["allow", "deny"], perm_request_id=REQUEST_ID))
+    card = popup.PermissionCard(
+        make_session(alert_full="Bash: ls", alert_choices=["allow", "deny"], perm_request_id=REQUEST_ID)
+    )
+    card.show()  # offscreen platform; an unseen request can't be approved
+    QTest.qWait(30)
     card._on_choice("allow")
     assert captured[0][0] == "allow"
     assert not any(b.isEnabled() for b in card._buttons)
@@ -386,13 +392,13 @@ class TestResponsePathConfinement:
     def test_crafted_record_writes_nothing_outside(self, status_dir):
         # The file name is innocent; the sessionId inside it is the attack.
         (status_dir / "crafted.json").write_text(json.dumps({
-            "sessionId": "../../pwn", "status": "permission", "tool": "antigravity",
+            "sessionId": "../../pwn", "status": "permission", "tool": "antigravity", "alertFull": "Bash: ls",
             "alertChoices": ["allow", "deny"], "permRequestId": "a" * 32,
             "updatedAt": time.time(),
         }), encoding="utf-8")
         session = status_store.get_sessions()[0]
         result = pd.deliver(session, "allow")
-        assert not result.ok
+        assert not result.ok and "unsafe" in result.detail
         assert not list(status_dir.parent.rglob("_perm_response_*"))
         # Where "../../pwn" would have landed (non-recursive: siblings belong
         # to other tests).

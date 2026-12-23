@@ -320,6 +320,7 @@ def _pending_session(tmp_path, monkeypatch):
     (status_dir / "agy.json").write_text(json.dumps({
         "sessionId": "agy-1", "tool": "antigravity", "status": "permission",
         "project": "p", "alertChoices": ["allow", "deny"], "permRequestId": "9999999999999999",
+        "alertFull": "Tool: run_command — ls",
         "updatedAt": time.time(),
     }), encoding="utf-8")
     session = status_store.get_sessions()[0]

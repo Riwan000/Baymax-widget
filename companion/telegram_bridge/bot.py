@@ -46,7 +46,7 @@ rafiq_graph = _LazyRafiqGraph()
 from companion.health.sensor import health_manager
 from companion.system_monitor import get_system_monitor
 from companion.telegram_bridge import config, pairing
-from companion.telegram_bridge.watcher import fit_request_text
+from companion.telegram_bridge.watcher import fit_request_text, request_buttons, request_card
 
 _FINGERPRINT_RE = re.compile(r"^[0-9a-f]{%d}\Z" % permission_delivery.FINGERPRINT_CHARS)
 MAX_EXPLAINED_CHARS = 2000
@@ -553,6 +553,16 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         # Can't be answered from here (no hook waiting); deliver() would
         # refuse too - this just says it plainly.
         await query.edit_message_text(f"{original}\n\n⌨️ Answer this one in the terminal on your PC ({time_str}).")
+        return
+
+    # deliver() knows what the hook cut, but not what this card had no room for.
+    notice = request_card(session)[1] if action == "allow" else ""
+    if notice:
+        # Editing a message drops its buttons, and Deny has to stay.
+        await query.edit_message_text(
+            f"{original}\n\n⚠️ Not approved ({time_str}). {notice}",
+            reply_markup=request_buttons(session, can_approve=False),
+        )
         return
 
     # deliver() waits up to ~2s for the hook to pick the answer up; keep the

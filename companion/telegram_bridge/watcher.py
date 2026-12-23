@@ -101,6 +101,34 @@ def card_request_text(text):
     return ordered, cut
 
 
+def request_card(session):
+    """(shown, notice): the request as its card shows it, and why it can't be
+    approved from there, or "". bot.py asks again when a button is tapped, so
+    a card sent before this rule, or by an older version, is held to it too."""
+    text = session.alert_full or session.alert or session.current_tool_detail or session.task or "Permission required"
+    shown, cut_here = card_request_text(str(text))
+    if permission_delivery.is_request_text_cut(session):
+        return shown, permission_delivery.cut_notice(session)
+    if not cut_here:
+        return shown, ""
+    # The PC has the rest of this one, so it can still be approved there.
+    where = "in the terminal or in Rafiq" if permission_delivery.asks_in_terminal(session) else "in Rafiq"
+    return shown, f"Telegram has no room for all of this request, so it can't be approved here. Answer it {where} on your PC."
+
+
+def request_buttons(session, can_approve):
+    """The card's buttons. They name the specific pending prompt, not a pid:
+    bot.py resolves the fingerprint against live state and permission_delivery
+    maps allow/deny onto whatever tokens this prompt actually accepts."""
+    fingerprint = permission_delivery.prompt_fingerprint(session)
+    buttons = []
+    if permission_delivery.is_remotely_answerable(session):
+        approve = [InlineKeyboardButton("✅ Approve", callback_data=f"perm:allow:{fingerprint}")] if can_approve else []
+        buttons.append([*approve, InlineKeyboardButton("❌ Deny", callback_data=f"perm:deny:{fingerprint}")])
+    buttons.append([InlineKeyboardButton("🔍 Explain Action", callback_data=f"perm:explain:{fingerprint}")])
+    return InlineKeyboardMarkup(buttons)
+
+
 class SessionWatcher:
     def __init__(self, bot, target_chat_id):
         self.bot = bot
@@ -215,14 +243,8 @@ class SessionWatcher:
     async def _send_permission_alert(self, session):
         """Sends an interactive permission request card with 1-tap inline buttons."""
         tool_name = session.tool.capitalize() if session.tool else "Claude"
-        alert_text = session.alert_full or session.alert or session.current_tool_detail or session.task or "Permission required"
-
-        shown, cut_here = card_request_text(str(alert_text))
-        warning = (
-            f"⚠️ <b>{html.escape(permission_delivery.CUT_WARNING)}</b>\n\n"
-            if cut_here or permission_delivery.is_request_text_cut(session)
-            else ""
-        )
+        shown, notice = request_card(session)
+        warning = f"⚠️ <b>{html.escape(notice)}</b>\n\n" if notice else ""
 
         # No hook is waiting on a response file for this prompt (old hook
         # install, widget down when it fired, or the remote-answer window ran
@@ -230,11 +252,12 @@ class SessionWatcher:
         # terminal on the user's behalf was removed because it can land in
         # the wrong tab or window. Say so instead of offering dead buttons.
         answerable = permission_delivery.is_remotely_answerable(session)
-        footer = (
-            "Tap an option below to approve from your phone:"
-            if answerable
-            else "⌨️ This one has to be answered in the terminal on your PC."
-        )
+        if not answerable:
+            footer = "⌨️ This one has to be answered in the terminal on your PC."
+        elif notice:
+            footer = "You can still deny it below:"
+        else:
+            footer = "Tap an option below to approve from your phone:"
         # HTML, because in Telegram's Markdown a backtick inside a command ends
         # the code span: the rest was formatted as text, or the whole card was
         # refused and the user never heard of the request.
@@ -245,27 +268,12 @@ class SessionWatcher:
             f"{warning}{footer}"
         )
 
-        # Buttons name the specific pending prompt, not a pid: bot.py resolves
-        # the fingerprint against live state and permission_delivery maps
-        # allow/deny onto whatever tokens this prompt actually accepts.
-        fingerprint = permission_delivery.prompt_fingerprint(session)
-        buttons = []
-        if answerable:
-            buttons.append([
-                InlineKeyboardButton("✅ Approve", callback_data=f"perm:allow:{fingerprint}"),
-                InlineKeyboardButton("❌ Deny", callback_data=f"perm:deny:{fingerprint}"),
-            ])
-        buttons.append([
-            InlineKeyboardButton("🔍 Explain Action", callback_data=f"perm:explain:{fingerprint}"),
-        ])
-        keyboard = InlineKeyboardMarkup(buttons)
-
         try:
             await self.bot.send_message(
                 chat_id=self.chat_id,
                 text=msg,
                 parse_mode="HTML",
-                reply_markup=keyboard,
+                reply_markup=request_buttons(session, can_approve=not notice),
             )
         except Exception:
             pass
