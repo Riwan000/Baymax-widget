@@ -61,6 +61,11 @@ dev = [
     "pytest>=8.0",
 ]
 
+[tool.pytest.ini_options]
+# companion/test_brain.py is outside tests/conftest.py, so a bare `pytest`
+# would run it against the real profile database.
+testpaths = ["tests"]
+
 [project.urls]
 Homepage = "https://github.com/Riwan000/Rafiq-widget"
 Repository = "https://github.com/Riwan000/Rafiq-widget"
