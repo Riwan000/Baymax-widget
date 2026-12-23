@@ -211,7 +211,7 @@ Bash
 【description】 Tidy up
 ```
 
-It used to be one line, which made that `rm` look like part of the comment. The agent writes these values, so it must not be able to fake a label: `【` and `】` only ever come from the widget. Inside a value they are spelled out (`⟨U+3010⟩`), and so are characters that draw nothing or change the order of the text around them, such as a lone carriage return or a right-to-left override. This also applies to the joiners some emoji are built with.
+It used to be one line, which made that `rm` look like part of the comment. The agent writes these values, so it must not be able to fake a label: `【` and `】` only ever come from the widget. Inside a value they are spelled out (`⟨U+3010⟩`), and so are characters that draw nothing or change the order of the text around them, such as a lone carriage return or a right-to-left override. This also applies to the joiners some emoji are built with. A letter keeps up to three accents or vowel signs, enough for Vietnamese, Hindi or Thai; more would be drawn over the neighbouring lines, so the rest is spelled out too.
 
 A request over 16,000 characters is cut. The command and the path are kept before anything else, long values keep their beginning and end, and the place where text is missing says how much. The popup, Mission Control and Telegram then warn beside the buttons that only part is shown; Rafiq World doesn't offer Approve at all. Telegram has room for about 3,000 characters, so it cuts, and warns, sooner. A request the hook can't read is left to the terminal. Antigravity's requests don't have this format yet: they are still one line, with long commands shortened.
 

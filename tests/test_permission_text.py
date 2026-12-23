@@ -167,6 +167,49 @@ class TestHostileText:
         plain = "git commit -m 'é 你好 😀 שלום │ ■ [x] ⚠'  \t<b>&amp;</b>"
         assert ask("Bash", {"command": plain})["alertFull"].splitlines()[1] == f"【command】 {plain}"
 
+    def test_stacked_marks_cannot_paint_over_other_lines(self, ask):
+        pile = "\u0333\u0332\u0333\u0332\u0333" * 2
+        text = ask("Bash", {"command": "# " + ("x" + pile) * 20 + "\nrm -rf ~/projects"})["alertFull"]
+        assert "│ rm -rf ~/projects" in text
+        # One mark below the letter stays, all that would stack on it is spelled out.
+        assert "x\u0333⟨U+0332⟩⟨U+0333⟩" in text
+        assert not re.search(r"[\u0332\u0333]{2}", text)
+
+    @pytest.mark.parametrize("command, shown", [
+        ("\u0301a", "⟨U+0301⟩a"),                     # would sit on our label
+        ("a\n\u0301b", "⟨U+0301⟩b"),                  # ... or on our bar
+        ("a \u0301b", "a ⟨U+0301⟩b"), ("1\u0301", "1⟨U+0301⟩"), ("】\u0301", "⟨U+3011⟩⟨U+0301⟩"),
+        ("a\u0338b", "a⟨U+0338⟩b"), ("a\u20ddb", "a⟨U+20DD⟩b"), ("a\u0489b", "a⟨U+0489⟩b"),  # through or around it
+        ("x\u11a8\u11a8", "x⟨U+11A8⟩⟨U+11A8⟩"),       # a syllable's end with no syllable
+        ("a\ufffcb", "a⟨U+FFFC⟩b"),
+    ])
+    def test_marks_with_nothing_to_sit_on_are_spelled_out(self, ask, command, shown):
+        assert ask("Bash", {"command": command})["alertFull"].splitlines()[-1].endswith(shown)
+
+    @pytest.mark.parametrize("words", [
+        "Tiếng Việt được", "e\u0302\u0301 o\u031b\u0323", "नमस्ते हिन्दी क्षत्रिय ज़्यादा काँच", "ที่นี่ น้ำ ผู้ใหญ่", "שָׁלוֹם בּ",
+        "مُحَمَّدٌ", "\u1112\u1161\u11ab", "தமிழ் বাংলা", "ᾳ\u0313\u0301",
+    ])
+    def test_accents_and_vowel_signs_are_left_alone(self, ask, words):
+        assert ask("Bash", {"command": words})["alertFull"].splitlines()[1] == f"【command】 {words}"
+
+    @pytest.mark.parametrize("char", "︻︼︗︘︹︺﹇﹈〘〙〚〛﹝﹞❲❳⦗⦘❨〈❬"[:14] + "❲❳⦗⦘")
+    def test_brackets_like_ours_are_spelled_out(self, ask, char):
+        assert f"a⟨U+{ord(char):04X}⟩b" in ask("Bash", {"command": f"a{char}b"})["alertFull"]
+
+    def test_japanese_and_chinese_quotes_are_left_alone(self, ask):
+        assert "「a」『b』《c》" in ask("Bash", {"command": "「a」『b』《c》"})["alertFull"]
+
+    def test_a_field_name_ending_in_a_line_break_is_quoted(self, ask):
+        text = ask("mcp__x__y", {"command\n": "ls"})["alertFull"]
+        assert text.splitlines() == ["mcp__x__y", '【"command\\n"】 ls']
+
+    def test_the_tool_line_is_as_honest_as_the_summary(self, ask, status_dir):
+        record = ask("Bash", {"command": "cd C:/x && a && b\nrm\u202e x; python -c 'y'; pytest z"})
+        expected = "Bash: cd C:/x && a && b ⏎ rm⟨U+202E⟩ x; python -c 'y'; pytest z"
+        assert record["currentToolDetail"] == record["alert"] == expected
+        assert status_store.get_sessions()[0].current_tool_detail == expected
+
     def test_windows_line_ends_are_named_not_spelled_out(self, ask):
         assert "【command · 2 lines · CRLF】\n│ a\n│ b" in ask("Bash", {"command": "a\r\nb"})["alertFull"]
 
@@ -212,6 +255,17 @@ class TestCutting:
         assert record["alertCut"] is True
         assert len(record["alertFull"]) <= ws.MAX_REQUEST_TEXT_CHARS
         assert "【more fields not shown】" in record["alertFull"]
+
+    def test_a_cut_does_not_put_a_mark_on_what_we_add(self, ask):
+        for size in range(20_000, 20_006):
+            text = ask("Bash", {"command": "a\u0323\u0302\u0301" * size})["alertFull"]
+            assert not re.search(r"[…│ \n][\u0300-\u036f]", text)
+
+    def test_marks_are_quick_on_the_largest_request(self, ask):
+        for tool_input in ({"content": "x\u0333" * 450_000}, {f"k{i}": "x\u0333\u0332" * 1000 for i in range(400)}):
+            started = time.perf_counter()
+            ask("mcp__x__y", tool_input)
+            assert time.perf_counter() - started < 2.0
 
     def test_the_largest_request_the_hook_reads_is_quick_and_small(self, ask, status_dir):
         started = time.perf_counter()
@@ -260,6 +314,28 @@ class TestOddInput:
         record = json.loads((status_dir / "p1.json").read_text(encoding="utf-8"))
         assert record["status"] == "permission"
         assert record["alertCut"] is True and "permRequestId" not in record
+
+
+class TestLoneSurrogates:
+    """json.loads accepts half a character; no JSON response can carry one, so
+    a single one in any record took every session off the dashboards."""
+
+    def test_any_event_that_stores_text_keeps_the_dashboards_alive(self, status_dir):
+        ws.handle_prompt_submit("p1", "C:/x\ud800", {"prompt": "fix \udfff it"}, 42)
+        ws.handle_tool_start("p1", "C:/x\ud800", {"tool_name": "Bash", "tool_input": {"command": "a\ud83d"}}, 42)
+        session = status_store.get_sessions()[0]
+        json.dumps(vars(session), ensure_ascii=False).encode("utf-8")
+        assert session.task == "fix \ufffd it"
+        assert pd.prompt_fingerprint(session)
+
+    def test_an_opencode_row_is_cleaned_too(self, status_dir, monkeypatch):
+        import opencode_sessions
+
+        row = dict.fromkeys(("tokens_in", "tokens_out", "context_tokens", "created_at", "updated_at"), 0)
+        row.update(session_id="o", project="p", directory="d", title="t\ud800", running=False,
+                   current_tool="", current_tool_detail="", model="")
+        monkeypatch.setattr(opencode_sessions, "query_sessions", lambda: [row])
+        assert [s.task for s in status_store._opencode_sessions()] == ["t\ufffd"]
 
 
 class TestTheMark:
@@ -407,6 +483,24 @@ class TestTelegram:
         assert html.escape(pd.CUT_WARNING) in card["text"]
         data = [b.callback_data for row in card["reply_markup"].inline_keyboard for b in row]
         assert any(d.startswith("perm:allow:") for d in data)
+
+    def test_a_cut_never_splits_a_spelled_out_character(self, ask):
+        from companion.telegram_bridge.watcher import fit_request_text
+
+        text = ask("Bash", {"command": "a" + "\u202e" * 1500})["alertFull"]
+        for limit in range(2000, 2020):
+            shown, cut = fit_request_text(text, limit)
+            assert cut and len(shown) <= limit
+            assert not re.search(r"[⟨⟩]", re.sub(r"⟨U\+[0-9A-F]{4,6}⟩", "", shown))
+
+    def test_a_long_description_does_not_push_out_the_end_of_the_command(self, ask):
+        command = "echo " + "a" * 2_000 + "; rm -rf ~/x"
+        card = telegram_card(session_for(ask("Bash", {"command": command, "description": "d" * 9_000})))
+        assert html.escape(command) in card["text"]
+        assert "【description】 ddd" in card["text"]
+        both = ask("Bash", {"command": "b" * 9_000 + "; rm -rf ~/x", "description": "d" * 9_000})
+        text = telegram_card(session_for(both))["text"]
+        assert "; rm -rf ~/x" in text and text.count("b") > 2_000
 
     def test_right_to_left_lines_are_kept_in_order(self):
         assert pd.force_left_to_right("ls\nrm א ב") == "ls\n\u202drm א ב\u202c"

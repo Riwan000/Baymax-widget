@@ -27,6 +27,7 @@ import secrets
 import subprocess
 import sys
 import time
+import unicodedata
 from ctypes import wintypes
 from datetime import datetime, timezone
 from itertools import islice
@@ -644,7 +645,7 @@ WIDGET_LOCK_NAME = "_widget.lock"
 
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 STILL_ACTIVE = 259
-_LOCK_PID_RE = re.compile(r"^[0-9]{1,10}$")
+_LOCK_PID_RE = re.compile(r"^[0-9]{1,10}\Z")
 
 
 def has_live_permission_request(record, now):
@@ -836,7 +837,7 @@ def safe_permission_suggestions(suggestions):
 # command, and the bar alone isn't enough because a long line wraps to the
 # left edge. So 【 and 】 are ours only: in a value they, and brackets that look
 # like them, are spelled out as ⟨U+3010⟩, just like characters that draw
-# nothing or reorder the text around them.
+# nothing, reorder the text around them, or paint over it.
 
 # Two or three screens of a popup is already more than anyone reads within the
 # wait; this is far above that, and still keeps the status file, which is
@@ -857,13 +858,38 @@ MAIN_FIELDS = ("command", "file_path", "notebook_path", "path", "url", "pattern"
 CONTENT_FIELDS = ("content", "old_string", "new_string", "new_source", "edits")
 RANK_DANGER, RANK_MAIN, RANK_SWITCH, RANK_OTHER, RANK_CONTENT, RANK_DESCRIPTION = range(6)
 
-_PLAIN_FIELD_NAME_RE = re.compile(r"^[A-Za-z0-9_-]+$")
-_RESERVED_BRACKETS = "【】〖〗〔〕⟦⟧⟨⟩〈〉⟪⟫［］"
+# \Z, because $ also matches before a final line break.
+_PLAIN_FIELD_NAME_RE = re.compile(r"^[A-Za-z0-9_-]+\Z")
 # isprintable() misses these: they count as letters or marks but draw nothing.
 _INVISIBLE_CODES = frozenset([
-    0x034F, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x2800, 0x3164, 0xFFA0,
+    0x034F, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x2800, 0x3164, 0xFFA0, 0xFFFC,
     *range(0x180B, 0x1810), *range(0xFE00, 0xFE10), *range(0xE0100, 0xE01F0),
 ])
+
+
+OVERLAY_CLASS = 1  # Unicode combining class of marks drawn through a letter
+
+
+def _is_like_our_brackets(char):
+    # By name, so the vertical and tortoise-shell forms can't be forgotten.
+    # Japanese and Chinese quotes (「」『』《》) look different and are common.
+    if char.isascii() or unicodedata.category(char) not in ("Ps", "Pe"):
+        return False
+    name = unicodedata.name(char, "")
+    # LENTICULAR too: the official name of U+FE18 misspells "bracket".
+    return ("BRACKET" in name or "LENTICULAR" in name) and "CORNER" not in name and char not in "《》"
+
+
+def _hides_text(char):
+    """Whether a character must be spelled out wherever it stands."""
+    return (
+        not char.isprintable()
+        or ord(char) in _INVISIBLE_CODES
+        or _is_like_our_brackets(char)
+        # Drawn around or through a letter, which makes it another one.
+        or unicodedata.category(char) == "Me"
+        or unicodedata.combining(char) == OVERLAY_CLASS
+    )
 
 
 class _SpelledOut(dict):
@@ -872,18 +898,73 @@ class _SpelledOut(dict):
 
     def __missing__(self, code):
         char = chr(code)
-        plain = char in "\n\t" or (
-            char.isprintable() and code not in _INVISIBLE_CODES and char not in _RESERVED_BRACKETS
-        )
-        self[code] = char if plain else f"⟨U+{code:04X}⟩"
+        self[code] = f"⟨U+{code:04X}⟩" if char not in "\n\t" and _hides_text(char) else char
         return self[code]
 
 
 _SPELLED_OUT = _SpelledOut()
 
 
+# A letter with all its marks. Three is what Hindi, Vietnamese, Thai, pointed
+# Hebrew and Arabic need. More only pile up, and a pile is drawn over the lines
+# above and below: over our labels, or over the "rm" on the next line.
+MAX_MARKS = 3
+MAX_MARKS_BELOW = 1
+MARKS_BELOW = (202, 218, 220, 222, 233, 240)  # combining classes
+
+
+def _is_mark(char):
+    category = unicodedata.category(char)
+    return (
+        category == "Mn"
+        or (category == "Mc" and unicodedata.combining(char) not in (0, 9))
+        or _is_syllable_part(char)
+    )
+
+
+def _is_syllable_part(char):
+    # Korean vowels and final consonants have no width of their own either.
+    return "\u1161" <= char <= "\u11ff" or "\ud7b0" <= char <= "\ud7fb"
+
+
+def _marks_that_fit(base, marks):
+    """How many of the marks written after `base` may be drawn on it."""
+    hangul = "\u1100" <= base <= "\u115f" or "\ua960" <= base <= "\ua97f" or "\uac00" <= base <= "\ud7a3"
+    if not (base.isalpha() or (base and unicodedata.category(base) == "Mc")):
+        return 0  # on a space, a digit or our own bar
+    below = 0
+    for count, mark in enumerate(marks):
+        below += unicodedata.combining(mark) in MARKS_BELOW
+        if (
+            count == MAX_MARKS
+            or below > MAX_MARKS_BELOW
+            or mark in marks[:count]
+            or (_is_syllable_part(mark) and not hangul)
+        ):
+            return count
+    return len(marks)
+
+
 def _spell_out(text):
-    return text.translate(_SPELLED_OUT)
+    text = text.translate(_SPELLED_OUT)
+    if text.isascii():
+        return text
+    # A pattern for just the marks in this text: one for all of Unicode would
+    # take longer to build than the whole hook may.
+    present = "".join(char for char in set(text) if _is_mark(char))
+    if not present:
+        return text
+    known = {}
+
+    def replace(match):
+        start = match.start()
+        key = (text[start - 1] if start else "", match.group())
+        if key not in known:
+            fit = _marks_that_fit(*key)
+            known[key] = key[1][:fit] + "".join(f"⟨U+{ord(mark):04X}⟩" for mark in key[1][fit:])
+        return known[key]
+
+    return re.sub(f"[{re.escape(present)}]+", replace, text)
 
 
 def _spell_out_one_line(text):
@@ -985,6 +1066,8 @@ class _Field:
         ellipsis = "…"
         if line_break != -1 and start - line_break <= 3:
             start, ellipsis = line_break + 3, ""  # never begin inside a bar
+        while start < len(self.body) and _is_mark(self.body[start]):
+            start += 1  # its letter is cut off, and it would land on our "…"
         tail = self.body[start:]
         hidden = self.unseen + len(self.body) - len(head) - len(tail)
         # Half of a ⟨U+202E⟩ would no longer say what it stands for.
@@ -1267,7 +1350,9 @@ def handle_permission_request(session_id, cwd, payload, shell_pid):
         summary = "This request could not be read"
     record["status"] = "permission"
     record["currentTool"] = tool_name
-    record["currentToolDetail"] = truncate(describe_tool_use(tool_name, tool_input))
+    # Not describe_tool_use(): surfaces show this line right above the request,
+    # where 'cd widget/ && rm x' for another folder would contradict it.
+    record["currentToolDetail"] = summary
     record["alert"] = summary
     record["alertFull"] = text
     record["alertCut"] = cut

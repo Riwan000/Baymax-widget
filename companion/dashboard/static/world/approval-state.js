@@ -20,11 +20,19 @@ const SENT = { allow: "Approval sent.", deny: "Denial sent." };
 // Anything that draws nothing, draws like a space, or changes the order of the
 // text around it. Left alone, such characters let a command read as a different
 // one. Plain space, tab and line break are the only blanks shown as blanks.
-const DECEPTIVE = /(?![ \t\n])[\p{Cc}\p{Cf}\p{Cs}\p{Co}\p{Cn}\p{Z}\p{Default_Ignorable_Code_Point}\u2800]/gu;
+const DECEPTIVE = /(?![ \t\n])[\p{Cc}\p{Cf}\p{Cs}\p{Co}\p{Cn}\p{Z}\p{Me}\p{Default_Ignorable_Code_Point}\u2800\uFFFC]/gu;
+// Accents beyond the third on a letter, or on no letter at all. Piled up they
+// are drawn over the lines above and below. The Claude Code hook is stricter;
+// this is for agents whose text doesn't come from it.
+const STRAY_MARKS = /((?<=[\p{L}\p{Mc}])\p{Mn}{1,3})?(\p{Mn}*)/gu;
 
-export const showHidden = text => text.replace(/\r\n/g, "\n").replace(
-  DECEPTIVE, char => `⟨U+${char.codePointAt(0).toString(16).toUpperCase().padStart(4, "0")}⟩`,
-);
+const spell = text => Array.from(
+  text, char => `⟨U+${char.codePointAt(0).toString(16).toUpperCase().padStart(4, "0")}⟩`,
+).join("");
+
+export const showHidden = text => text.replace(/\r\n/g, "\n")
+  .replace(DECEPTIVE, spell)
+  .replace(STRAY_MARKS, (_, kept = "", stray) => kept + spell(stray));
 
 // One /api/sessions entry as a prompt. Each check is strict, so a missing or
 // odd field takes Approve away instead of letting it through.

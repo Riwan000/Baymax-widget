@@ -210,6 +210,20 @@ def simplify_tool_detail(tool_name: str, detail: str) -> str:
     return detail
 
 
+_LONE_SURROGATE_RE = re.compile("[\ud800-\udfff]")
+
+
+def _encodable(fields):
+    """The fields with half characters replaced. JSON may carry a lone
+    surrogate and json.loads accepts it, but it can't be written as UTF-8: one
+    in any session's text made every dashboard response fail, so all sessions
+    vanished. Done here because every source of sessions passes through."""
+    return {
+        key: _LONE_SURROGATE_RE.sub("\ufffd", value) if isinstance(value, str) else value
+        for key, value in fields.items()
+    }
+
+
 _file_cache = {}  # str(path) -> ((st_mtime_ns, st_size), parsed_fields_dict)
 _FILE_CACHE_MAX = 256
 
@@ -232,7 +246,7 @@ def _load_one(path):
         fields = cached[1]
     else:
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
+            data = _encodable(json.loads(path.read_text(encoding="utf-8")))
         except (OSError, ValueError):
             return None
 
@@ -245,7 +259,11 @@ def _load_one(path):
         raw_prompt = data.get("prompt") or ""
         raw_task = data.get("task", "")
         task_desc = simplify_task(raw_prompt, raw_task)
-        tool_detail = simplify_tool_detail(data.get("currentTool", ""), data.get("currentToolDetail", ""))
+        tool_detail = data.get("currentToolDetail", "")
+        if data.get("status") != "permission":
+            # "Running a (+ 2 more commands)" is fine for a call that runs, not
+            # for one somebody is about to approve.
+            tool_detail = simplify_tool_detail(data.get("currentTool", ""), tool_detail)
         ctx_tokens = int(data.get("contextTokens") or 0)
 
         fields = {
@@ -303,7 +321,7 @@ def _opencode_sessions():
     except Exception:
         return []
     sessions = []
-    for row in rows:
+    for row in map(_encodable, rows):
         status = "running" if row["running"] else "idle"
         sessions.append(Session(
             session_id=row["session_id"],

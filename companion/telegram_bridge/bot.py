@@ -48,7 +48,7 @@ from companion.system_monitor import get_system_monitor
 from companion.telegram_bridge import config, pairing
 from companion.telegram_bridge.watcher import fit_request_text
 
-_FINGERPRINT_RE = re.compile(r"^[0-9a-f]{%d}$" % permission_delivery.FINGERPRINT_CHARS)
+_FINGERPRINT_RE = re.compile(r"^[0-9a-f]{%d}\Z" % permission_delivery.FINGERPRINT_CHARS)
 MAX_EXPLAINED_CHARS = 2000
 UNAUTHORIZED_TEXT = "⛔ Unauthorized. This Rafiq companion is private."
 

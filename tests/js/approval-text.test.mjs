@@ -29,3 +29,9 @@ test("characters that hide or reorder text are spelled out", () => {
   assert.equal(showHidden(plain), plain);
   assert.equal(showHidden("a\r\nb"), "a\nb");
 });
+
+test("stacked and stray marks are spelled out, accents are not", () => {
+  assert.equal(showHidden("x\u0333\u0332\u0333\u0332y"), "x\u0333\u0332\u0333⟨U+0332⟩y");
+  assert.equal(showHidden("\u0301a \u0301\uFFFC\u20DD"), "⟨U+0301⟩a ⟨U+0301⟩⟨U+FFFC⟩⟨U+20DD⟩");
+  for (const plain of ["e\u0302\u0301", "नमस्ते", "ที่นี่", "שָׁלוֹם"]) assert.equal(showHidden(plain), plain);
+});

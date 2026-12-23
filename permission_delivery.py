@@ -67,8 +67,9 @@ _FALLBACK_CHOICES = ("y", "n")
 _CLAUDE_DECISIONS = (ALLOW, ALWAYS, DENY)
 
 # alert_choices comes from a JSON file on disk, so it is re-validated here
-# rather than trusted before it becomes part of a response.
-_SAFE_TOKEN_RE = re.compile(r"^[a-z0-9]{1,16}$")
+# rather than trusted before it becomes part of a response. \Z here and below,
+# because $ also matches before a final line break.
+_SAFE_TOKEN_RE = re.compile(r"^[a-z0-9]{1,16}\Z")
 
 FINGERPRINT_CHARS = 16
 
@@ -82,10 +83,10 @@ CUT_WARNING = "Only part of this request is shown. To see all of it, answer in t
 
 # Same rule as sanitize_session_id() in both hooks: the ids the hooks write
 # never contain anything else, so a record that does was not written by them.
-_SAFE_SESSION_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,200}$")
+_SAFE_SESSION_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,200}\Z")
 # Both hooks' nonce is secrets.token_hex(16); it becomes part of a filename,
 # so anything else is refused outright.
-_SAFE_REQUEST_ID_RE = re.compile(r"^[0-9a-f]{16,64}$")
+_SAFE_REQUEST_ID_RE = re.compile(r"^[0-9a-f]{16,64}\Z")
 
 # The Claude Code hook polls every 100ms, so a live hook takes the file within
 # a couple of polls. Waiting for that turns "file written" into "hook has it":

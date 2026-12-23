@@ -15,6 +15,8 @@ text instead.
 
 import asyncio
 import html
+import re
+import unicodedata
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
@@ -44,6 +46,10 @@ MAX_DIGEST_LINES = 8
 # that edit repeats the whole text, and if refused, the user is never told what
 # became of the answer.
 MAX_CARD_REQUEST_UNITS = 3000
+# What a description keeps when the command needs the room.
+MIN_CARD_DESCRIPTION_UNITS = 300
+# Only the hook can write this at the start of a line.
+_DESCRIPTION_RE = re.compile(r"\n【description(?: · [^】]*)?】")
 
 
 def _units(text):
@@ -60,17 +66,37 @@ def fit_request_text(text, limit=MAX_CARD_REQUEST_UNITS):
     keep = limit // 2 if any(ord(c) > 0xFFFF for c in text) else limit
     keep -= 60  # the marker line
     head, tail = text[:keep * 2 // 3], text[-(keep // 3):]
+    # Half of a ⟨U+202E⟩ would no longer say what it stands for, and an accent
+    # whose letter is gone would sit on our "…".
+    head = re.sub(r"⟨(?:U(?:\+[0-9A-F]{0,6})?)?\Z", "", head)
+    tail = re.sub(r"^(?:(?:U?\+)?[0-9A-F]{1,6})?⟩", "", tail)
+    while tail and unicodedata.category(tail[0]) == "Mn":
+        tail = tail[1:]
     hidden = len(text) - len(head) - len(tail)
     return f"{head}\n【about {hidden:,} characters not shown】\n…{tail}", True
 
 
+def _fit_what_runs_first(text, limit):
+    """fit_request_text(), but a long description gives way to the rest: it is
+    the agent's own account, and must not push out the end of a command."""
+    found = _DESCRIPTION_RE.search(text)
+    if found is None or _units(text) <= limit:
+        return fit_request_text(text, limit)
+    runs, description = text[:found.start()], text[found.start():]
+    room = max(limit - _units(runs), MIN_CARD_DESCRIPTION_UNITS)
+    description, _ = fit_request_text(description, room)
+    runs, _ = fit_request_text(runs, limit - _units(description))
+    return runs + description, True
+
+
 def card_request_text(text):
-    """fit_request_text(), with right-to-left letters kept in their place. That
-    adds two characters to a line, so it can at most double the text."""
-    shown, cut = fit_request_text(text)
+    """The request as the card shows it, with right-to-left letters kept in
+    their place. That adds two characters to a line, so it can at most double
+    the text."""
+    shown, cut = _fit_what_runs_first(text, MAX_CARD_REQUEST_UNITS)
     ordered = permission_delivery.force_left_to_right(shown)
     if _units(ordered) > MAX_CARD_REQUEST_UNITS:
-        shown, cut = fit_request_text(text, MAX_CARD_REQUEST_UNITS // 2)
+        shown, cut = _fit_what_runs_first(text, MAX_CARD_REQUEST_UNITS // 2)
         ordered = permission_delivery.force_left_to_right(shown)
     return ordered, cut
 

@@ -370,11 +370,11 @@ def test_popup_rebuilds_card_when_prompt_turns_terminal_only(status_dir, monkeyp
 
 
 class TestResponsePathConfinement:
-    @pytest.mark.parametrize("session_id", ["../evil", r"..\evil", "a/b", "C:x", "", "a b", "x" * 300])
+    @pytest.mark.parametrize("session_id", ["../evil", r"..\evil", "a/b", "C:x", "", "a b", "x" * 300, "abc\n"])
     def test_rejects_unsafe_session_ids(self, status_dir, session_id):
         assert pd.response_path(session_id, "a" * 32) is None
 
-    @pytest.mark.parametrize("request_id", ["", "../x", "ABCDEF0123456789", "short", "g" * 32])
+    @pytest.mark.parametrize("request_id", ["", "../x", "ABCDEF0123456789", "short", "g" * 32, "a" * 32 + "\n"])
     def test_rejects_unsafe_request_ids(self, status_dir, request_id):
         assert pd.response_path("s1", request_id) is None
 

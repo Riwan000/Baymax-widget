@@ -51,6 +51,13 @@ FAILURE_MESSAGES = {
 }
 TERMINAL_ONLY_TEXT = "Respond in the terminal."
 
+# Named one by one because Qt's own search leaves out fonts Windows does have,
+# and then draws nothing at all where, say, an Ethiopic or Cherokee letter is.
+REQUEST_FONTS = [
+    "Consolas", "Segoe UI", "Segoe UI Symbol", "Segoe UI Historic", "Ebrima", "Gadugi", "Nirmala UI",
+    "Leelawadee UI", "Myanmar Text", "Mongolian Baiti", "Javanese Text", "MV Boli", "Microsoft New Tai Lue",
+    "Microsoft Tai Le", "Microsoft Yi Baiti", "Microsoft Himalaya", "Sylfaen",
+]
 REQUEST_TEXT_WIDTH = 440
 REQUEST_TEXT_MAX_HEIGHT = 260
 SCREEN_MARGIN = 10
@@ -98,7 +105,9 @@ class RequestText(QTextEdit):
         super().__init__(parent)
         self.setReadOnly(True)
         self.setFrameShape(QFrame.NoFrame)
-        self.setFont(QFont("Consolas", 9))
+        font = QFont("Consolas", 9)
+        font.setFamilies(REQUEST_FONTS)
+        self.setFont(font)
         self.setStyleSheet("QTextEdit { background: transparent; color: #a7f3d0; border: none; }")
         self.setWordWrapMode(QTextOption.WrapAtWordBoundaryOrAnywhere)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
