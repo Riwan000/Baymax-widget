@@ -64,6 +64,24 @@ export function describeFailure({ status, data }) {
   return { final: false, text: "Rafiq didn't confirm your answer. Check the agent before trying again." };
 }
 
+// The same for an answer whose card is gone. It is read somewhere else, maybe
+// next to another request, so it names the answer and never says "this one".
+export function describeMissed(decision, { status, data }) {
+  const answer = decision === "allow" ? "approval" : "denial";
+  const detail = typeof data?.detail === "string" ? data.detail : "";
+  const notUsed = `Your ${answer} was not used`;
+  if (status === 409) {
+    if (/EXPIRED|terminal/i.test(detail)) return `${notUsed}. Answer in the terminal.`;
+    return `${notUsed}, because the request had changed. Check the agent.`;
+  }
+  if (status === 404) return `${notUsed}, because the session has ended.`;
+  if (status === 401 || status === 403) return `${notUsed}, because this page is out of date. Reload it.`;
+  // Everything else may have reached the agent. Calling it unused would be a
+  // guess, and a wrong one hides a command that is already running.
+  const reason = status === 0 ? NO_CONTACT : "Rafiq didn't confirm your answer.";
+  return `${reason} It is unknown whether your ${answer} was used. Check the agent.`;
+}
+
 const HIDDEN = {
   hidden: true, key: "", title: "", text: "", status: "",
   approve: { shown: false, enabled: false }, deny: { shown: false, enabled: false },
@@ -104,12 +122,14 @@ function viewOf(visit) {
 
 // call(path, { method, body }) resolves to { ok, status, data }.
 // onChange(view) is told every time the view may have changed.
+// onMissed({ sessionId, message }) is told about an answer that was not
+// accepted when the card can no longer say so itself.
 export function createApprovalLogic({
-  call, onSettled, onChange,
+  call, onSettled, onChange, onMissed = () => {},
   setTimer = (run, ms) => setTimeout(run, ms), clearTimer = timer => clearTimeout(timer),
 }) {
   // One visit is one session's stay in the card. Every late response compares
-  // against it, so a closed card or another session makes them all worthless.
+  // against it, so none can touch a closed card or another session's.
   let visit = null;
 
   const emit = () => onChange(viewOf(visit));
@@ -175,10 +195,17 @@ export function createApprovalLogic({
   }
 
   function finish(current, sent, result) {
-    if (visit !== current || current.sending !== sent) return;
+    const accepted = result.ok && result.data?.ok === true && result.data.decision === sent.decision;
+    if (visit !== current) {
+      // The card belongs to something else by now, but the user still believes
+      // the answer was passed on.
+      if (accepted) onSettled();
+      else onMissed({ sessionId: current.id, message: describeMissed(sent.decision, result) });
+      return;
+    }
+    if (current.sending !== sent) return;
     current.sending = null;
     const replaced = current.prompt !== null && current.prompt.key !== sent.key;
-    const accepted = result.ok && result.data?.ok === true && result.data.decision === sent.decision;
     const failure = accepted ? null : describeFailure(result);
     if (accepted || failure.final) current.spent.add(sent.promptId);
     if (failure?.final) current.refused = sent.promptId;
@@ -240,5 +267,14 @@ export function createApprovalLogic({
     emit();
   }
 
-  return { sync, close, decide, markRead };
+  // The card moved on the page, so a click on its way to something else could
+  // land on a button. Only `armed` is touched: whatever else keeps a button
+  // off still does when the rest is over.
+  function settle() {
+    if (!visit?.prompt) return;
+    arm(visit);
+    emit();
+  }
+
+  return { sync, close, decide, markRead, settle };
 }

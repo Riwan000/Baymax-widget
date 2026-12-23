@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  ARM_DELAY_MS, createApprovalLogic, describeFailure, readPrompt, showHidden,
+  ARM_DELAY_MS, createApprovalLogic, describeFailure, readPrompt,
 } from "../../companion/dashboard/static/world/approval-state.js";
 
 const entry = (over = {}) => ({
@@ -19,10 +19,11 @@ const settle = () => new Promise(resolve => setImmediate(resolve));
 function setup() {
   const calls = [];
   const timers = new Map();
-  const h = { settled: 0, view: null, calls, timers };
+  const h = { settled: 0, missed: [], view: null, calls, timers };
   const logic = createApprovalLogic({
     call: (path, options) => new Promise(resolve => calls.push({ path, ...options, resolve })),
     onSettled: () => { h.settled += 1; },
+    onMissed: missed => h.missed.push(missed),
     onChange: view => { h.view = view; },
     setTimer: (run, ms) => {
       assert.equal(ms, ARM_DELAY_MS);
@@ -123,8 +124,12 @@ test("replies for another session, a closed card or a finished wait are ignored"
   }
 });
 
-test("an answer in flight says nothing about the next session or a reopened card", async () => {
-  for (const leave of [h => h.logic.sync(waiting("s2")), h => { h.logic.close(); h.logic.sync(waiting()); }]) {
+const LEAVE = [
+  h => h.logic.close(), h => h.logic.sync(waiting("s2")), h => { h.logic.close(); h.logic.sync(waiting()); },
+];
+
+test("an answer accepted after the card moved on counts, but leaves the new card alone", async () => {
+  for (const leave of LEAVE) {
     const h = setup();
     await h.ready();
     h.click("allow");
@@ -132,7 +137,94 @@ test("an answer in flight says nothing about the next session or a reopened card
     const before = h.view;
     await h.answer(h.posts()[0], accepted("allow"));
     assert.deepEqual(h.view, before);
+    assert.equal(h.settled, 1);
+    assert.deepEqual(h.missed, []);
+  }
+});
+
+test("an answer that failed after the card moved on is reported outside it", async () => {
+  for (const leave of LEAVE) {
+    const h = setup();
+    await h.ready();
+    h.click("allow");
+    leave(h);
+    const before = h.view;
+    await h.answer(h.posts()[0], fail(409, "could not deliver decision: EXPIRED: too late"));
+    assert.deepEqual(h.view, before);
     assert.equal(h.settled, 0);
+    assert.deepEqual(h.missed, [{ sessionId: "s1", message: "Your approval was not used. Answer in the terminal." }]);
+  }
+});
+
+test("a failure the card can still show is not reported twice", async () => {
+  const h = setup();
+  await h.ready();
+  h.click("allow");
+  await h.answer(h.posts()[0], fail(404));
+  assert.match(h.view.status, /not used/);
+  assert.deepEqual(h.missed, []);
+});
+
+test("a moved card rests its buttons and keeps everything else", async () => {
+  const h = setup();
+  await h.ready();
+  const before = h.view;
+  h.logic.settle();
+  assert.ok(!h.view.approve.enabled && !h.view.deny.enabled);
+  assert.ok(h.view.approve.shown && h.view.deny.shown);
+  assert.deepEqual([h.view.text, h.view.status, h.view.key], [before.text, before.status, before.key]);
+  h.click("allow");
+  h.click("deny");
+  assert.equal(h.posts().length, 0);
+  h.wait();
+  assert.deepEqual(h.view, before);
+});
+
+test("a move never enables what was off for another reason", async () => {
+  const approveOff = {
+    unread: async h => { await h.poll([entry()]); h.wait(); },
+    sending: async h => { await h.ready(); h.click("allow"); },
+    spent: async h => { await h.ready(); h.click("allow"); await h.answer(h.posts()[0], accepted("allow")); h.wait(); },
+    lost: async h => { await h.ready(); h.logic.sync(waiting()); await h.answer(h.loads().at(-1), fail(0)); },
+    cut: async h => { await h.ready({ alert_cut: true }); },
+  };
+  for (const [name, reach] of Object.entries(approveOff)) {
+    const h = setup();
+    await reach(h);
+    const before = h.view;
+    h.logic.settle();
+    assert.equal(h.view.status, before.status, name);
+    h.wait();
+    assert.deepEqual(h.view, before, name);
+    assert.equal(h.view.approve.enabled, false, name);
+  }
+});
+
+test("a move while sending does not lose the answer", async () => {
+  const h = setup();
+  await h.ready();
+  h.click("allow");
+  h.logic.settle();
+  h.wait();
+  h.click("deny");
+  assert.equal(h.posts().length, 1);
+  await h.answer(h.posts()[0], accepted("allow"));
+  assert.equal(h.view.status, "Approval sent.");
+  assert.equal(h.settled, 1);
+});
+
+test("a move without a prompt does nothing", async () => {
+  for (const reach of [
+    () => {}, h => h.logic.sync(waiting()), h => h.poll([]),
+    async h => { await h.ready(); h.logic.sync({ id: "s1", state: "running" }); },
+    async h => { await h.ready(); h.logic.close(); },
+  ]) {
+    const h = setup();
+    await reach(h);
+    const [before, timers] = [h.view, h.timers.size];
+    h.logic.settle();
+    assert.equal(h.view, before);
+    assert.equal(h.timers.size, timers);
   }
 });
 
@@ -291,13 +383,4 @@ test("only allow and deny can be sent", async () => {
   await h.ready();
   for (const decision of ["always", "", undefined, "constructor"]) h.logic.decide(decision, h.view.key);
   assert.equal(h.posts().length, 0);
-});
-
-test("characters that hide or reorder text are spelled out", () => {
-  assert.equal(showHidden("a\u202Eb\u2066c\u200Bd\u00A0e\u001Bf\rg\u3164h\uFE0Fi"),
-    "a⟨U+202E⟩b⟨U+2066⟩c⟨U+200B⟩d⟨U+00A0⟩e⟨U+001B⟩f⟨U+000D⟩g⟨U+3164⟩h⟨U+FE0F⟩i");
-  assert.equal(showHidden("\u{E0041}\u2028\uD800"), "⟨U+E0041⟩⟨U+2028⟩⟨U+D800⟩");
-  const plain = "git commit -m 'é 你好 😀'\n\tnext  line <b>&amp;</b>";
-  assert.equal(showHidden(plain), plain);
-  assert.equal(showHidden("a\r\nb"), "a\nb");
 });

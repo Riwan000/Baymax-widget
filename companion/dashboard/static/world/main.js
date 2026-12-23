@@ -87,7 +87,9 @@ function start(renderer) {
     },
   });
 
-  const approval = createApproval({ call, onSettled: () => poll() });
+  const approval = createApproval({
+    call, onSettled: () => poll(), onMissed: missed => panel.warn(missed),
+  });
   const panel = createPanel($("panel"), { call, approval, onSelect: select });
 
   function select(project, session) {
@@ -157,14 +159,15 @@ function start(renderer) {
   }
 
   function show(model) {
+    // Before the scene, so the approvals still work if drawing ever fails.
+    panel.update(model);
+    urgent = firstBlocked(model.projects);
     const { projects, working, blocked } = summarize(model);
     $("summary").textContent = `${projects} projects · ${working} working`;
     $("blocked").textContent = blocked === 1 ? "1 needs approval" : `${blocked} need approval`;
     $("blocked").hidden = blocked === 0;
     const first = world.projects.size === 0;
     if (world.apply(model)) frameWorld(first);
-    panel.update(model);
-    urgent = firstBlocked(model.projects);
     if (selected && !model.projects.some(p => p.id === selected)) deselect();
     // Polls keep succeeding while the picture is gone, and must not hide why.
     if (contextLost) notice(LOST_GRAPHICS);

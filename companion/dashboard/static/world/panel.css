@@ -1,4 +1,4 @@
-#panel { position: fixed; right: 0; top: 0; bottom: 0; width: 310px; overflow-y: auto; color-scheme: dark; padding: 16px 14px; background: rgba(6, 26, 20, .97); border-left: 1px solid var(--line); }
+#panel { position: fixed; right: 0; top: 0; bottom: 0; width: 310px; overflow-y: auto; overflow-anchor: none; scrollbar-gutter: stable; color-scheme: dark; padding: 16px 14px; background: rgba(6, 26, 20, .97); border-left: 1px solid var(--line); }
 #panel h2 { margin: 0 0 10px; font-size: 14px; font-weight: 650; }
 #panel ul { list-style: none; margin: 0; padding: 0; }
 #panel .empty { color: var(--dim); }
@@ -20,3 +20,5 @@
 #panel .legend summary { cursor: pointer; }
 #panel .legend h3 { margin: 10px 0 4px; font-size: 12px; font-weight: 600; }
 #panel .legend li { display: flex; align-items: center; gap: 8px; padding: 1px 0; }
+#panel .warning { position: fixed; right: 14px; bottom: 14px; width: 270px; margin: 0; padding: 9px 12px; background: #4a1713; border: 1px solid var(--red); border-radius: 6px; overflow-wrap: anywhere; }
+#panel .warning:empty { display: none; }

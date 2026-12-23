@@ -6,6 +6,9 @@ const FOCUS_NOTE = {
   0: "Rafiq didn't answer. Try again in a moment.",
   404: "This session has ended.",
 };
+// How long an opened card is kept in view while its request loads and grows.
+const REVEAL_MS = 3000;
+const WARNING_MS = 20000;
 const FOCUS_FAILED = "Its window couldn't be brought forward.";
 
 function element(tag, className, text) {
@@ -37,12 +40,20 @@ function arrange(parent, nodes) {
 export function createPanel(root, { call, approval, onSelect }) {
   const list = element("div", "agents");
   const empty = element("p", "empty", "No agents are running.");
-  root.append(element("h2", "", "Agents"), empty, list, legend());
+  // Laid over the bottom edge: it must not push the list about.
+  const warning = element("p", "warning");
+  warning.setAttribute("role", "alert");
+  // Empty space that stands in for agents that left, see holdStill.
+  const above = element("div", "");
+  const below = element("div", "");
+  root.append(element("h2", "", "Agents"), empty, above, list, legend(), below, warning);
   const groups = new Map();
   const cards = new Map();
   let projects = [];
   let order = [];
   let opened = null;
+  let openedAt = 0;
+  let warningTimer = 0;
 
   // --- One agent ---
 
@@ -124,11 +135,28 @@ export function createPanel(root, { call, approval, onSelect }) {
     const card = cards.get(id);
     if (!card) return;
     opened = id;
+    openedAt = performance.now();
     card.body.prepend(approval.root);
     card.body.hidden = false;
     card.head.setAttribute("aria-expanded", "true");
     fillCard(card, card.projectId, card.session, Date.now() / 1000);
     card.root.scrollIntoView({ block: "nearest" });
+  }
+
+  // The request arrives after the card has opened, and can push the buttons
+  // below the window.
+  new ResizeObserver(() => {
+    if (opened && performance.now() - openedAt < REVEAL_MS) cards.get(opened).root.scrollIntoView({ block: "nearest" });
+  }).observe(approval.root);
+
+  // An answer that failed after its card was closed. Said out loud, or the
+  // user would go on believing it had been passed on.
+  function warn({ sessionId, message }) {
+    const card = cards.get(sessionId);
+    const name = projects.find(p => p.id === card?.projectId)?.name;
+    write(warning, name ? `${name}: ${message}` : message);
+    clearTimeout(warningTimer);
+    warningTimer = setTimeout(() => write(warning, ""), WARNING_MS);
   }
 
   // --- The list ---
@@ -146,8 +174,36 @@ export function createPanel(root, { call, approval, onSelect }) {
   const isInUse = () => root.matches(":hover") || Boolean(root.querySelector(":focus-visible"));
 
   function update(model) {
-    projects = groupAgents(model.projects);
     const inUse = isInUse();
+    const card = cards.get(opened);
+    const top = () => card.root.getBoundingClientRect().top;
+    const before = card && top();
+    refresh(model, inUse);
+    if (!card || opened !== card.id) return;
+    if (inUse) holdStill(top, before);
+    if (Math.abs(top() - before) >= 1) approval.settle();
+  }
+
+  // Agents coming and going above slide the open card, and Approve could end up
+  // under a click meant for something else. Scrolling back makes up for it
+  // where there is room to scroll, and empty space where there isn't.
+  function holdStill(top, before) {
+    root.scrollTop += top() - before;
+    const left = top() - before;
+    if (left <= -1) above.style.height = `${above.offsetHeight - left}px`;
+    if (left >= 1) {
+      // Enough to scroll that far even when the list doesn't fill the panel.
+      below.style.height = `${root.scrollTop + left + root.clientHeight - below.offsetTop}px`;
+      root.scrollTop += left;
+    }
+  }
+
+  function refresh(model, inUse) {
+    if (!inUse) {
+      above.style.height = "";
+      below.style.height = "";
+    }
+    projects = groupAgents(model.projects);
     const live = new Map(projects.map(p => [p.id, p]));
     const seen = new Set(projects.flatMap(p => p.sessions.map(s => s.id)));
     if (opened && !seen.has(opened)) close();
@@ -180,7 +236,7 @@ export function createPanel(root, { call, approval, onSelect }) {
     groups.get(projectId)?.root.scrollIntoView({ block: "nearest" });
   }
 
-  return { update, open, close, select };
+  return { update, open, close, select, warn };
 }
 
 function legend() {

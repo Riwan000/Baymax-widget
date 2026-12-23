@@ -109,12 +109,19 @@ export function createCamera(element, { onChange, onClick, onHover, reducedMotio
   // outer ring, most of the window would otherwise be empty land.
   function frame(points, reservedPixels, { snap }) {
     landmarks = points;
+    const shift = (reservedPixels - reserved) / 2;
     reserved = reservedPixels;
     const { clientWidth: width, clientHeight: height } = element;
     camera.aspect = width / height;
     measureHome();
     if (atHome) goHome({ snap });
-    else pose(now);
+    else {
+      // Keeps the user's own view, centred in the space there is now.
+      goal.panX += shift;
+      if (snap || reducedMotion()) now.panX = goal.panX;
+      pose(now);
+      onChange();
+    }
   }
 
   // Returns true while still moving.

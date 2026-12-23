@@ -24,13 +24,14 @@ globalThis.ResizeObserver = class {
 };
 const { createApproval } = await import("../../companion/dashboard/static/world/approval.js");
 
-async function open(t, over = {}) {
+async function open(t, over = {}, { onMissed, reply } = {}) {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const h = { posts: [], prompt: { alert: "Bash: ls", prompt_id: "p1", ...over } };
   h.card = createApproval({
-    onSettled() {},
+    onSettled() {}, onMissed,
     call: async (path, { method, body }) => {
       if (method === "POST") h.posts.push(body);
+      if (method === "POST" && reply) return reply;
       return { ok: true, status: 200, data: method === "POST" ? { ok: true, decision: body.decision } : [
         { id: "s1", status: "permission", alert_cut: false, can_approve: true, tool_label: "Claude Code", ...h.prompt },
       ] };
@@ -111,6 +112,75 @@ test("focus leaves the buttons when the request changes, and never lands on them
   assert.equal(document.activeElement, h.text);
   h.wait();
   assert.equal(document.activeElement, h.text);
+});
+
+test("a press held while the card moved does not answer, a new one does", async t => {
+  const h = await open(t);
+  h.wait();
+  h.approve.fire("pointerdown");
+  h.card.settle();
+  assert.ok(h.approve.disabled && h.deny.disabled);
+  assert.equal(h.text.textContent, "Bash: ls");
+  h.wait();
+  assert.ok(!h.approve.disabled && !h.deny.disabled);
+  h.approve.fire("click", { detail: 1 });
+  assert.deepEqual(h.posts, []);
+  h.approve.fire("pointerdown");
+  h.approve.fire("click", { detail: 1 });
+  assert.deepEqual(h.posts, [{ decision: "allow", prompt_id: "p1" }]);
+});
+
+test("each move starts the rest over", async t => {
+  const h = await open(t);
+  h.wait();
+  h.card.settle();
+  t.mock.timers.tick(ARM_DELAY_MS - 1);
+  h.card.settle();
+  t.mock.timers.tick(ARM_DELAY_MS - 1);
+  assert.ok(h.approve.disabled && h.deny.disabled);
+  t.mock.timers.tick(1);
+  assert.ok(!h.approve.disabled && !h.deny.disabled);
+});
+
+test("a press that starts while the buttons rest does not answer once they work", async t => {
+  const h = await open(t);
+  h.wait();
+  h.card.settle();
+  h.approve.fire("pointerdown");
+  h.wait();
+  h.approve.fire("click", { detail: 1 });
+  assert.deepEqual(h.posts, []);
+});
+
+test("a moved card puts focus on the text and never hands it back to a button", async t => {
+  const h = await open(t);
+  h.wait();
+  h.approve.focus();
+  h.card.settle();
+  assert.equal(document.activeElement, h.text);
+  h.wait();
+  assert.equal(document.activeElement, h.text);
+  h.approve.fire("click", { detail: 0 });
+  assert.deepEqual(h.posts, [{ decision: "allow", prompt_id: "p1" }]);
+});
+
+test("a move leaves focus elsewhere alone", async t => {
+  const h = await open(t);
+  h.wait();
+  const elsewhere = document.createElement("button");
+  elsewhere.focus();
+  h.card.settle();
+  assert.equal(document.activeElement, elsewhere);
+});
+
+test("the card passes a missed answer on", async t => {
+  const missed = [];
+  const h = await open(t, {}, { onMissed: m => missed.push(m), reply: { ok: false, status: 404, data: null } });
+  h.wait();
+  h.deny.fire("click", { detail: 0 });
+  h.card.close();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(missed, [{ sessionId: "s1", message: "Your denial was not used, because the session has ended." }]);
 });
 
 test("the keyboard can answer", async t => {

@@ -79,9 +79,12 @@ export function createLabels(container) {
       const chosen = picked.has(project.id);
       write(label, project, isActive(project) || chosen, chosen, hiddenAt(project.id));
       point.copy(where.get(project.id)).project(camera);
-      const x = (point.x * 0.5 + 0.5) * width;
+      const anchor = (point.x * 0.5 + 0.5) * width;
+      // Slid out from behind the panel rather than dropped: it may be the one
+      // that says a session needs approval.
+      const x = Math.min(anchor, width - covered - label.width / 2);
       const y = (-point.y * 0.5 + 0.5) * height - label.height / 2;
-      if (point.z < 1 && x > 0 && x < width - covered && y > 0 && y < height) {
+      if (point.z < 1 && x > 0 && anchor < width - covered && y > 0 && y < height) {
         boxes.push({ id: project.id, x, y, width: label.width, height: label.height });
       }
     }

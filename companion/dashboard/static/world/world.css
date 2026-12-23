@@ -16,11 +16,13 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #061a14; col
 .label.full .chip { display: inline; margin-left: 7px; font-size: 12px; font-weight: 600; }
 .label.detailed .detail { display: block; font-size: 11.5px; color: var(--dim); }
 .label.blocked { border-color: var(--red); }
-header { position: fixed; left: 20px; top: 16px; display: flex; align-items: center; gap: 14px; text-shadow: 0 1px 3px #03110c, 0 0 6px #03110c; }
+/* Stops short of the panel, and lets drags through between its buttons. */
+header { position: fixed; left: 20px; right: 330px; top: 16px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; pointer-events: none; text-shadow: 0 1px 3px #03110c, 0 0 6px #03110c; }
 h1 { margin: 0; font-size: 16px; font-weight: 650; }
 #summary { color: var(--dim); }
 button { font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 5px 12px; cursor: pointer; }
 #blocked { color: #fff; background: #b3352c; border-color: transparent; font-weight: 600; }
+header button { pointer-events: auto; }
 button:hover { border-color: #2ee6a6; }
 button:disabled { opacity: .5; cursor: default; }
 button:focus-visible { outline: 2px solid #2ee6a6; outline-offset: 2px; }

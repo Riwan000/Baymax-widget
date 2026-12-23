@@ -19,7 +19,7 @@ function put(node, property, value) {
   if (node[property] !== value) node[property] = value;
 }
 
-export function createApproval({ call, onSettled }) {
+export function createApproval({ call, onSettled, onMissed }) {
   const root = element("section", "approval", { "aria-label": "Approval request" });
   const title = element("div", "approval-title");
   // Focusable, because a long request must be scrollable from the keyboard.
@@ -51,6 +51,10 @@ export function createApproval({ call, onSettled }) {
     put(text, "hidden", !view.text);
     // Focus left on a button would answer the next request at the next Enter,
     // and a disabled button drops it to the top of the page.
+    // The same goes for a card that only moved, though that can't misdirect a
+    // key. A button that kept the focus would swallow Enter while it rests, and
+    // handing the focus back afterwards could turn a Space meant to scroll the
+    // text into an approval. So it stays on the text, one Tab from the buttons.
     const focused = [[approve, view.approve], [deny, view.deny]].find(([node]) => node === document.activeElement);
     if (focused && !focused[1].enabled) text.focus({ preventScroll: true });
     put(approve, "disabled", !view.approve.enabled);
@@ -62,7 +66,7 @@ export function createApproval({ call, onSettled }) {
     checkRead();
   }
 
-  const logic = createApprovalLogic({ call, onSettled, onChange: render });
+  const logic = createApprovalLogic({ call, onSettled, onMissed, onChange: render });
 
   // Approve waits until the end of the request has been on screen. Otherwise a
   // long harmless start could hide what comes after it.
@@ -76,15 +80,23 @@ export function createApproval({ call, onSettled }) {
 
   for (const [node, decision] of [[approve, "allow"], [deny, "deny"]]) {
     node.addEventListener("pointerdown", () => {
-      pressed = shown.key;
+      // Pressing a resting button doesn't count, however long it is held.
+      pressed = node.disabled ? null : shown.key;
     });
     node.addEventListener("click", event => {
-      // A press held while the request changed ends as a click on the new one.
+      // A press held while the request changed ends as a click on the new one,
+      // and one held while the card moved may have been meant for elsewhere.
       // detail is 0 for the keyboard, which has no press to compare.
       if (event.detail > 0 && pressed !== shown.key) return;
       logic.decide(decision, shown.key);
     });
   }
 
-  return { root, sync: logic.sync, close: logic.close };
+  // For when the card has moved under the pointer.
+  function settle() {
+    pressed = null;
+    logic.settle();
+  }
+
+  return { root, sync: logic.sync, close: logic.close, settle };
 }
