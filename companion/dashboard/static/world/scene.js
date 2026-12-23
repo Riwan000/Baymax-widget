@@ -1,7 +1,7 @@
 // The island and everything standing on it.
 import * as THREE from "./three.module.js";
 import { createBuilding } from "./building.js";
-import { ringRadius, slotPlace, worldRadius } from "./layout.js";
+import { COLUMN_GAP, FACING, ROW_GAP, slotPlace, worldRadius } from "./layout.js";
 import { STATE } from "./palette.js";
 import { diffWorld, isActive } from "./state.js";
 import { createWorkers } from "./workers.js";
@@ -9,6 +9,10 @@ import { createWorkers } from "./workers.js";
 const NIGHT = 0x061a14;
 const MAX_BEACONS = 512;
 const LIGHT_EASE = 3;
+// Between the front of one row of yards and the backs of the next.
+const STREET = { z: 7 };
+// The corners of the area where sessions without a project stand.
+const PLAZA = { reach: 4.2, height: 2.6 };
 const JIB_SPEED = 0.25;
 const WINDOW_LIGHT = { active: 1.5, idle: 0.35, offline: 0.03 };
 
@@ -75,10 +79,22 @@ export function createScene(renderer) {
     edge.material.emissive.set(0x2ee6a6);
     edge.material.emissiveIntensity = 0.5;
     island.add(edge);
-    for (let ring = 0; ringRadius(ring) < radius; ring++) {
-      const road = ringRadius(ring) - 4.4;
-      island.add(flat(new THREE.RingGeometry(road - 0.75, road + 0.75, 96), 0x143a2d, 0.012));
+    // Streets between the blocks, each as long as the island is wide there.
+    const streets = new THREE.Group();
+    streets.rotation.y = FACING;
+    const street = (offset, width, alongX) => {
+      const length = 2 * Math.sqrt(Math.max(0, (radius - 1) ** 2 - offset ** 2));
+      if (!length) return;
+      const strip = flat(new THREE.PlaneGeometry(alongX ? length : width, alongX ? width : length), 0x143a2d, alongX ? 0.012 : 0.01);
+      strip.position[alongX ? "z" : "x"] = offset;
+      streets.add(strip);
+    };
+    const blocks = Math.ceil(radius / COLUMN_GAP);
+    for (let i = -blocks; i <= blocks; i++) {
+      street(i * ROW_GAP + STREET.z, 1.7, true);
+      street(i * COLUMN_GAP + COLUMN_GAP / 2, 0.8, false);
     }
+    island.add(streets);
     scene.add(island);
 
     const reach = radius + 6;
@@ -96,10 +112,11 @@ export function createScene(renderer) {
     scene.add(building.group);
   }
 
-  // Returns true when buildings came or went, so the view needs framing again.
+  // Returns true when what has to be in view changed, so the view needs framing again.
   function apply(model) {
     const change = diffWorld(projects, model);
     workers.sync(model.projects, { arrived: projects.size === 0 });
+    const hadGathering = Boolean(gathering);
     gathering = model.projects.find(p => p.slot === null && p.sessions.length) ?? null;
     projects = change.next;
     for (const id of change.removed) {
@@ -107,11 +124,11 @@ export function createScene(renderer) {
       buildings.delete(id);
     }
     for (const project of [...change.added, ...change.reshaped]) place(project);
-    const moved = change.added.length + change.removed.length > 0;
-    if (moved || change.reshaped.length) renderer.shadowMap.needsUpdate = true;
+    const rebuilt = change.added.length + change.removed.length + change.reshaped.length > 0;
+    if (rebuilt) renderer.shadowMap.needsUpdate = true;
     const next = worldRadius([...projects.values()].map(p => p.slot));
     if (next !== radius) layIsland(next);
-    return moved;
+    return rebuilt || hadGathering !== Boolean(gathering);
   }
 
   // The corners of every plot, for the camera to keep in view.
@@ -121,6 +138,13 @@ export function createScene(renderer) {
       for (const x of [bounds.min.x, bounds.max.x]) {
         for (const z of [bounds.min.z, bounds.max.z]) {
           points.push(new THREE.Vector3(x, bounds.min.y, z), new THREE.Vector3(x, bounds.max.y, z));
+        }
+      }
+    }
+    if (gathering) {
+      for (const x of [-PLAZA.reach, PLAZA.reach]) {
+        for (const z of [-PLAZA.reach, PLAZA.reach]) {
+          points.push(new THREE.Vector3(x, 0, z), new THREE.Vector3(x, PLAZA.height, z));
         }
       }
     }

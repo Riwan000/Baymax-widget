@@ -24,7 +24,7 @@ OWN_MODULES = [p for p in WORLD.glob("*.js") if not p.name.startswith("three.")]
 @pytest.mark.skipif(shutil.which("node") is None, reason="Node is not installed")
 def test_layout_and_state_modules_pass_their_node_tests():
     result = subprocess.run(
-        ["node", "--test", str(ROOT / "tests" / "js" / "world.test.mjs")],
+        ["node", "--test", *map(str, sorted((ROOT / "tests" / "js").glob("*.test.mjs")))],
         capture_output=True, text=True, encoding="utf-8", timeout=60,
     )
     assert result.returncode == 0, result.stdout + result.stderr

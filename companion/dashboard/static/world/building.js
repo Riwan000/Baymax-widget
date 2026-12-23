@@ -14,7 +14,7 @@ const PLINTH = 0.3;
 const FLOOR = 1.1;
 const TAU = Math.PI * 2;
 // The part of the plot in front of the building, where the workers are.
-const YARD = { x: 3.4, z: 5, height: 2 };
+const YARD = { x: 3.9, z: 5.4, height: 2 };
 
 const COLOR = {
   steel: 0x8c9ba3, crane: 0xf2b632, wood: 0x8a5a36, paper: 0xf4f1e6, flag: 0xff7a2f,
@@ -159,9 +159,12 @@ function addTrees(parts) {
 }
 
 function craneBase(parts, top) {
-  const mast = top + 1.7;
-  const x = WIDTH / 2 + 0.75;
-  const z = -DEPTH / 2 - 0.35;
+  // Just clear of the frame: any taller and it covers the row behind.
+  const mast = top + 0.75;
+  // Behind the middle, in line with the gap between the workers of the building
+  // behind. At the corner, where it was first, it stood in front of one.
+  const x = 0;
+  const z = -DEPTH / 2 - 0.45;
   parts.box(COLOR.steel, 0.75, 0.2, 0.75, x, 0.1, z);
   parts.box(COLOR.crane, 0.24, mast, 0.24, x, mast / 2, z);
   return new THREE.Vector3(x, mast, z);

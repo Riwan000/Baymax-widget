@@ -17,7 +17,7 @@ const EDGE_MARGIN = 0.06;
 const LABEL_ROOM = 0.12;
 
 export function createCamera(element, { onChange, onClick, onHover, reducedMotion }) {
-  const camera = new THREE.PerspectiveCamera(36, 1, 0.5, 600);
+  const camera = new THREE.PerspectiveCamera(36, 1, 0.5, 1500);
   const now = { azimuth: HOME.azimuth, polar: HOME.polar, distance: 60, panX: 0, panY: 0, target: new THREE.Vector3() };
   const goal = { azimuth: HOME.azimuth, polar: HOME.polar, distance: 60, panX: 0, panY: 0, target: new THREE.Vector3() };
   let landmarks = [];
@@ -62,7 +62,7 @@ export function createCamera(element, { onChange, onClick, onHover, reducedMotio
       bottom: -1 + EDGE_MARGIN, top: 1 - EDGE_MARGIN - LABEL_ROOM,
     };
     let low = MIN_DISTANCE;
-    let high = 500;
+    let high = 1200;
     for (let i = 0; i < 16; i++) {
       const middle = (low + high) / 2;
       const { min, max } = extent(middle);

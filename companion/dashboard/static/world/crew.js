@@ -2,19 +2,16 @@
 // DOM. Positions are { x, z } on the project's own plot, whose front is +z.
 
 export const MAX_WORKERS = 4;
-export const SPOT_X = [-1, 1, -2.75, 2.75];
-export const SPOT_Z = 4;
+export const SPOT_X = [-1.35, 1.35, -3.1, 3.1];
+export const SPOT_Z = 4.3;
 export const DOCK_Z = 2.5;
 export const DOOR = { x: 0, z: 1.7 };
-// Between the docks and the row of working robots.
-const AISLE_Z = 3.3;
-const TOP_SPEED = 2.4;
+// The clear strip between the docks and the row of working robots.
+export const AISLE_Z = 3.4;
+const TOP_SPEED = 3;
 const ACCELERATION = 7;
-const PERSONAL_SPACE = 1.1;
-const PUSH = 2.5;
 const ARRIVED = 0.05;
-// Someone standing in the way can hold a walker up, but not for good.
-const PATIENCE_SECONDS = 6;
+const SAME_COLUMN = 0.2;
 
 const RESTING = new Set(["idle", "stale"]);
 
@@ -47,52 +44,51 @@ export function assignSpots(previous, sessions) {
   return { spots, hidden: sessions.length - spots.size };
 }
 
-export const createWalker = (x, z) => ({ x, z, vx: 0, vz: 0, path: [], waited: 0 });
+export const createWalker = (x, z) => ({ x, z, vx: 0, vz: 0, path: [] });
 
 export const isWalking = walker => walker.path.length > 0;
 
-export function goTo(walker, points) {
-  walker.path = points;
-  walker.waited = 0;
+// Where a worker belongs right now.
+export function homeOf(spot, { leaving, resting }) {
+  if (leaving) return DOOR;
+  return { x: SPOT_X[spot], z: resting ? DOCK_Z : SPOT_Z };
 }
 
-const spotOf = spot => ({ x: SPOT_X[spot], z: SPOT_Z });
-export const routeIn = spot => [{ x: DOOR.x, z: AISLE_Z }, { x: SPOT_X[spot], z: AISLE_Z }, spotOf(spot)];
-export const routeToWork = spot => [spotOf(spot)];
-export const routeToDock = spot => [{ x: SPOT_X[spot], z: DOCK_Z }];
-export const routeOut = spot => [{ x: SPOT_X[spot], z: AISLE_Z }, { x: DOOR.x, z: AISLE_Z }, DOOR];
+export const isAt = (walker, place) => walker.x === place.x && walker.z === place.z;
 
-// Moves one walker along its path. `others` are the ones to keep clear of.
-export function walk(walker, others, dt) {
+export const isHeadingFor = (walker, place) => {
+  const end = walker.path.at(-1);
+  return Boolean(end) && end.x === place.x && end.z === place.z;
+};
+
+// Sideways only along the aisle, so no route from anywhere crosses a dock or
+// someone standing at their spot. Workers of one building also take turns (see
+// workers.js), which is why nobody has to steer around anybody.
+export function goTo(walker, end) {
+  walker.path = Math.abs(end.x - walker.x) < SAME_COLUMN
+    ? [end]
+    : [{ x: walker.x, z: AISLE_Z }, { x: end.x, z: AISLE_Z }, end];
+}
+
+// Moves one walker along its path.
+export function walk(walker, dt) {
   if (!isWalking(walker)) return;
   const [next, ...later] = walker.path;
   const dx = next.x - walker.x;
   const dz = next.z - walker.z;
   const distance = Math.hypot(dx, dz);
-  walker.waited += dt;
-  // Corners are cut; only the last point has to be reached exactly.
-  if (distance < (later.length ? 0.35 : ARRIVED) || walker.waited > PATIENCE_SECONDS) {
+  // Corners are cut a little; only the last point is reached exactly.
+  if (distance < (later.length ? 0.15 : ARRIVED)) {
     walker.path = later;
-    walker.waited = 0;
     if (!later.length) Object.assign(walker, { x: next.x, z: next.z, vx: 0, vz: 0 });
     return;
   }
-  // Slow enough to stop in time at the end of the path.
-  const speed = later.length ? TOP_SPEED : Math.min(TOP_SPEED, Math.sqrt(2 * ACCELERATION * distance) * 0.6);
-  let wantX = (dx / distance) * speed;
-  let wantZ = (dz / distance) * speed;
-  for (const other of others) {
-    const awayX = walker.x - other.x;
-    const awayZ = walker.z - other.z;
-    const gap = Math.hypot(awayX, awayZ);
-    // Its own destination is always allowed, or it could never arrive.
-    if (gap >= PERSONAL_SPACE || gap < 1e-6 || distance < 0.5) continue;
-    const push = (PUSH * (PERSONAL_SPACE - gap)) / PERSONAL_SPACE / gap;
-    wantX += awayX * push;
-    wantZ += awayZ * push;
-  }
+  // Slow enough to stop at the next point: a wide turn would clip a dock.
+  const speed = Math.min(TOP_SPEED, 0.5 + Math.sqrt(2 * ACCELERATION * distance) * 0.6);
+  const wantX = (dx / distance) * speed;
+  const wantZ = (dz / distance) * speed;
   const change = Math.hypot(wantX - walker.vx, wantZ - walker.vz);
-  const blend = change > 0 ? Math.min(1, (ACCELERATION * dt) / change) : 0;
+  const blend = change > 0 ? Math.min(1, (ACCELERATION * 3 * dt) / change) : 0;
   walker.vx += (wantX - walker.vx) * blend;
   walker.vz += (wantZ - walker.vz) * blend;
   // Never past the target in one step, however long the frame took.

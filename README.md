@@ -233,7 +233,7 @@ Each live session is a robot in front of its building, the same character as the
 
 A building shows up to four robots; its label says how many more there are, and a session waiting for approval is always among the four (unless four others are waiting too). Sessions outside any known project stand on the plaza in the middle. With reduced motion turned on in Windows, the robots hold still and only their screens change.
 
-Buildings keep their place: new projects are added on the outside of the rings and never move existing ones. Set a project's type, stage or name, or hide it, in `companion/data/world.json`:
+Buildings keep their place: new projects are added at the edge and never move existing ones. Set a project's type, stage or name, or hide it, in `companion/data/world.json`:
 
 ```json
 {"projects": {"C:/code/shop": {"type": "client", "stage": 5, "displayName": "Shop"}}, "hideProjects": ["C:/code/scratch"]}

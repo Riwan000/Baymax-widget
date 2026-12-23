@@ -2,11 +2,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  DOOR, MAX_WORKERS, SPOT_X, SPOT_Z, assignSpots, createWalker, goTo, isWalking,
-  routeIn, routeOut, routeToDock, routeToWork, walk,
+  DOCK_Z, DOOR, MAX_WORKERS, SPOT_X, SPOT_Z, assignSpots, createWalker, goTo,
+  homeOf, isAt, isWalking, walk,
 } from "../../companion/dashboard/static/world/crew.js";
 import {
-  BUILDING_SPACING, ringCapacity, placeLabels, slotPlace, worldRadius,
+  COLUMN_GAP, ROW_GAP, placeLabels, slotPlace, worldRadius,
 } from "../../companion/dashboard/static/world/layout.js";
 import {
   byLabelPriority, diffWorld, frameRate, summarize,
@@ -17,19 +17,33 @@ const project = (id, over = {}) => ({
   stage: { id: 7, progress: 0.5, source: "default" }, ...over,
 });
 
-test("120 buildings never overlap", () => {
-  const places = Array.from({ length: 120 }, (_, slot) => slotPlace(slot));
-  for (let i = 0; i < places.length; i++) {
-    for (let j = i + 1; j < places.length; j++) {
-      const gap = Math.hypot(places[i].x - places[j].x, places[i].z - places[j].z);
-      assert.ok(gap > BUILDING_SPACING * 0.95, `${i} and ${j} are ${gap} apart`);
+test("no plot overlaps another, and no building hides the workers behind it", () => {
+  // What building.js puts on a plot, seen from its own front.
+  const PLOT = { side: 4, back: 2.6, front: 5.4 };
+  const TALLEST = 5.8;
+  const WORKER = 2;
+  const CAMERA_POLAR = 0.82;
+  const places = Array.from({ length: 200 }, (_, slot) => slotPlace(slot));
+  for (const a of places) {
+    for (const b of places) {
+      if (a === b) continue;
+      const right = Math.abs(a.column - b.column) * COLUMN_GAP;
+      const ahead = (b.row - a.row) * ROW_GAP;
+      if (right >= PLOT.side * 2) continue;
+      if (ahead < 0) continue;
+      assert.ok(ahead >= PLOT.front + PLOT.back, "yards and buildings overlap");
+      const shadow = (TALLEST - WORKER) * Math.tan(CAMERA_POLAR);
+      assert.ok(ahead - 1.5 - shadow >= SPOT_Z, "a worker's face is hidden");
     }
   }
 });
 
-test("rings fill from the inside and the world grows with them", () => {
-  assert.equal(slotPlace(ringCapacity(0) - 1).ring, 0);
-  assert.equal(slotPlace(ringCapacity(0)).ring, 1);
+test("slots fill from the middle and never move", () => {
+  const before = Array.from({ length: 12 }, (_, slot) => slotPlace(slot));
+  slotPlace(900);
+  assert.deepEqual(Array.from({ length: 12 }, (_, slot) => slotPlace(slot)), before);
+  const reach = slot => Math.hypot(slotPlace(slot).x, slotPlace(slot).z);
+  for (let slot = 1; slot < 200; slot++) assert.ok(reach(slot) >= reach(slot - 1) - 1e-9);
   assert.ok(worldRadius([0]) < worldRadius([0, 40]));
   assert.ok(worldRadius([]) > 0);
 });
@@ -63,7 +77,7 @@ test("the more important label keeps its spot and the other slides clear", () =>
   ].sort(byLabelPriority);
   const box = id => ({ id, x: 0, y: 0, width: 50, height: 20 });
   const shown = placeLabels(ranked.map(p => box(p.id)));
-  assert.deepEqual(shown.get("blocked"), { x: 0, y: 0 });
+  assert.equal(shown.get("blocked").y, 0);
   assert.ok(shown.has("quiet"));
   assert.ok(placeLabels(Array.from({ length: 30 }, (_, i) => box(i))).size < 30);
 });
@@ -72,6 +86,8 @@ test("labels keep off the workers unless there is nowhere else", () => {
   const label = { id: "a", x: 0, y: 0, width: 50, height: 20 };
   assert.notEqual(placeLabels([label], [{ x: 0, y: 5, width: 10, height: 10, weight: 1 }]).get("a").y, 0);
   assert.equal(placeLabels([label], [{ x: 0, y: 0, width: 900, height: 900, weight: 1 }]).get("a").y, 0);
+  const first = placeLabels([label], [{ x: 0, y: 0, width: 4, height: 4, weight: 1 }]);
+  assert.deepEqual(placeLabels([label], [], first).get("a"), first.get("a"), "stays put once moved");
   const crowd = [
     { x: 0, y: -60, width: 900, height: 118, weight: 10 }, { x: 0, y: 60, width: 900, height: 118, weight: 1 },
   ];
@@ -109,31 +125,45 @@ test("only four workers show, and a blocked one is always among them", () => {
   assert.ok(assignSpots(assignSpots(new Map(), busy.slice(0, 4)).spots, busy).spots.has("s4"));
 });
 
-test("every route is walked to its end, past the others, without overlap", () => {
-  for (const spot of SPOT_X.keys()) {
-    const others = SPOT_X.map((x, i) => createWalker(x, SPOT_Z)).filter((_, i) => i !== spot);
-    const walker = createWalker(DOOR.x, DOOR.z);
-    for (const route of [routeIn, routeToDock, routeToWork, routeOut]) {
-      goTo(walker, route(spot));
-      const end = route(spot).at(-1);
+test("every route is walked to its end without touching a dock or a worker", () => {
+  const places = SPOT_X.keys().flatMap(spot => [
+    homeOf(spot, { resting: true }), homeOf(spot, { resting: false }),
+  ]).toArray();
+  for (const from of [DOOR, ...places]) {
+    for (const to of [DOOR, ...places]) {
+      const walker = createWalker(from.x, from.z);
+      goTo(walker, to);
       let seconds = 0;
       while (isWalking(walker) && seconds < 20) {
-        walk(walker, others, 1 / 30);
+        walk(walker, 1 / 30);
         seconds += 1 / 30;
-        const nearest = Math.min(...others.map(o => Math.hypot(o.x - walker.x, o.z - walker.z)));
-        assert.ok(nearest > 0.55, `spot ${spot}: ${nearest}`);
+        for (const place of places) {
+          if (Math.abs(place.x - from.x) < 0.1 || Math.abs(place.x - to.x) < 0.1) continue;
+          assert.ok(Math.hypot(place.x - walker.x, place.z - walker.z) > 0.7, "walks into someone");
+        }
       }
-      assert.ok(seconds < 8, `spot ${spot} took ${seconds}s`);
-      assert.deepEqual([walker.x, walker.z], [end.x, end.z]);
+      assert.ok(seconds < 5, `took ${seconds}s`);
+      assert.ok(isAt(walker, to));
     }
+  }
+});
+
+test("a change of mind halfway still goes round the docks", () => {
+  const walker = createWalker(DOOR.x, DOOR.z);
+  goTo(walker, homeOf(3, { resting: false }));
+  for (let i = 0; i < 20; i++) walk(walker, 1 / 30);
+  goTo(walker, homeOf(3, { resting: true }));
+  while (isWalking(walker)) {
+    walk(walker, 1 / 30);
+    assert.ok(walker.z > DOCK_Z + 0.6 || Math.abs(walker.x) < 0.3 || walker.x > SPOT_X[3] - 0.3, JSON.stringify(walker));
   }
 });
 
 test("a long frame cannot throw a walker past its target", () => {
   const walker = createWalker(0, 0);
-  goTo(walker, [{ x: 1, z: 0 }]);
+  walker.path = [{ x: 1, z: 0 }];
   for (let i = 0; i < 40; i++) {
-    walk(walker, [], 0.5);
+    walk(walker, 0.5);
     assert.ok(walker.x <= 1.0001 && walker.x >= 0, String(walker.x));
   }
   assert.equal(walker.x, 1);

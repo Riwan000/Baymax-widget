@@ -2,8 +2,8 @@
 import * as THREE from "./three.module.js";
 import { createBot, createProp } from "./bot.js";
 import {
-  DOCK_Z, DOOR, SPOT_X, SPOT_Z, assignSpots, createWalker, goTo, isWalking,
-  routeIn, routeOut, routeToDock, routeToWork, walk,
+  DOCK_Z, DOOR, SPOT_X, SPOT_Z, assignSpots, createWalker, goTo, homeOf,
+  isAt, isHeadingFor, isWalking, walk,
 } from "./crew.js";
 import { FACING, slotPlace } from "./layout.js";
 import { ACTIVE_STATES } from "./state.js";
@@ -31,34 +31,33 @@ export function createWorkers(scene) {
     plot.updateMatrixWorld(true);
   }
 
+  function setSpot(worker, spot) {
+    worker.spot = spot;
+    worker.dock.position.set(SPOT_X[spot], 0, DOCK_Z);
+    worker.bench.position.set(SPOT_X[spot], 0, SPOT_Z + 0.75);
+  }
+
+  const isResting = worker => worker.session.state === "idle";
+  const homeFor = worker => homeOf(worker.spot, { leaving: worker.leaving, resting: isResting(worker) });
+
   function addWorker(crew, session, spot, arrived) {
-    const bot = createBot(session.host);
-    const dock = createProp("dock");
-    const bench = createProp("bench");
-    dock.position.set(SPOT_X[spot], 0, DOCK_Z);
-    bench.position.set(SPOT_X[spot], 0, SPOT_Z + 0.75);
-    dock.scale.setScalar(0.001);
-    bench.scale.setScalar(0.001);
-    crew.plot.add(bot.group, dock, bench);
     const worker = {
-      bot, dock, bench, spot, session, leaving: false, size: arrived ? 1 : 0.001, heading: 0,
+      bot: createBot(session.host), dock: createProp("dock"), bench: createProp("bench"),
+      session, leaving: false, size: arrived ? 1 : 0, heading: 0,
       walker: createWalker(DOOR.x, DOOR.z), clock: spot * 1.7, sparks: 0,
     };
+    setSpot(worker, spot);
+    worker.bench.scale.setScalar(0.001);
+    worker.dock.scale.setScalar(arrived && isResting(worker) ? 1 : 0.001);
+    if (arrived) Object.assign(worker.walker, homeFor(worker));
+    crew.plot.add(worker.bot.group, worker.dock, worker.bench);
     crew.workers.set(session.id, worker);
-    const resting = session.state === "idle";
-    if (arrived) {
-      const end = (resting ? routeToDock : routeToWork)(spot).at(-1);
-      Object.assign(worker.walker, { x: end.x, z: end.z });
-      dock.scale.setScalar(resting ? 1 : 0.001);
-    } else {
-      goTo(worker.walker, [...routeIn(spot).slice(0, 2), ...(resting ? routeToDock : routeToWork)(spot)]);
-    }
   }
 
   function dismiss(worker) {
-    if (worker.leaving) return;
     worker.leaving = true;
-    goTo(worker.walker, routeOut(worker.spot));
+    // Its last state is over: a red face walking off would be a false alarm.
+    worker.session = { ...worker.session, state: "idle" };
   }
 
   function forget(crew, id) {
@@ -68,6 +67,15 @@ export function createWorkers(scene) {
     crew.workers.delete(id);
   }
 
+  function crewOf(project) {
+    if (!crews.has(project.id)) {
+      const plot = new THREE.Group();
+      scene.add(plot);
+      crews.set(project.id, { plot, workers: new Map(), spots: new Map(), hidden: 0, mover: null });
+    }
+    return crews.get(project.id);
+  }
+
   // `arrived` puts everyone straight in place: on first load nobody has just
   // started, and a crowd pouring out of every door would say they had.
   function sync(projects, { arrived }) {
@@ -75,12 +83,7 @@ export function createWorkers(scene) {
     for (const project of projects) {
       if (!project.sessions.length && !crews.has(project.id)) continue;
       present.add(project.id);
-      if (!crews.has(project.id)) {
-        const plot = new THREE.Group();
-        scene.add(plot);
-        crews.set(project.id, { plot, workers: new Map(), spots: new Map(), hidden: 0 });
-      }
-      const crew = crews.get(project.id);
+      const crew = crewOf(project);
       placePlot(crew.plot, project);
       const { spots, hidden } = assignSpots(crew.spots, project.sessions);
       crew.spots = spots;
@@ -88,27 +91,25 @@ export function createWorkers(scene) {
       const sessions = new Map(project.sessions.map(s => [s.id, s]));
       for (const [id, worker] of crew.workers) {
         if (!spots.has(id)) dismiss(worker);
-        // Back before it reached the door: replaced by a newcomer below.
-        else if (worker.leaving) forget(crew, id);
       }
       for (const [id, spot] of spots) {
-        const session = sessions.get(id);
         const worker = crew.workers.get(id);
         if (!worker) {
-          addWorker(crew, session, spot, arrived);
+          addWorker(crew, sessions.get(id), spot, arrived);
           continue;
         }
-        const rests = session.state === "idle";
-        if (rests !== (worker.session.state === "idle")) {
-          goTo(worker.walker, (rests ? routeToDock : routeToWork)(spot));
-        }
-        worker.session = session;
+        // Also turns round one that was on its way out.
+        worker.leaving = false;
+        worker.session = sessions.get(id);
+        if (worker.spot !== spot) setSpot(worker, spot);
       }
     }
+    // The project itself is gone; its workers still get to walk off.
     for (const [id, crew] of crews) {
       if (present.has(id)) continue;
-      scene.remove(crew.plot);
-      crews.delete(id);
+      crew.spots = new Map();
+      crew.hidden = 0;
+      for (const worker of crew.workers.values()) dismiss(worker);
     }
   }
 
@@ -149,18 +150,28 @@ export function createWorkers(scene) {
 
   // --- Every frame ---
 
+  // One worker of a building moves at a time, those leaving first: the aisle
+  // is one robot wide, and a newcomer may be waiting for a leaver's spot.
+  function direct(crew) {
+    const mover = crew.workers.get(crew.mover);
+    if (mover && !isAt(mover.walker, homeFor(mover))) {
+      if (!isHeadingFor(mover.walker, homeFor(mover))) goTo(mover.walker, homeFor(mover));
+      return;
+    }
+    const waiting = [...crew.workers].filter(([, worker]) => !isAt(worker.walker, homeFor(worker)));
+    const [id, worker] = waiting.find(([, w]) => w.leaving) ?? waiting[0] ?? [null, null];
+    crew.mover = id;
+    if (worker) goTo(worker.walker, homeFor(worker));
+  }
+
   function moveWorker(crew, id, worker, dt, calm) {
     const { walker, session, bot } = worker;
-    if (calm && isWalking(walker)) {
-      const end = walker.path.at(-1);
-      Object.assign(walker, { x: end.x, z: end.z, vx: 0, vz: 0, path: [] });
-    }
-    const others = [...crew.workers.values()].filter(other => other !== worker).map(other => other.walker);
-    walk(walker, others, dt);
+    if (calm) Object.assign(walker, { ...homeFor(worker), vx: 0, vz: 0, path: [] });
+    walk(walker, dt);
     const walking = isWalking(walker);
-    const gone = worker.leaving && !walking;
-    worker.size = calm ? (gone ? 0 : 1) : approach(worker.size, gone ? 0 : 1, GROW_RATE * dt);
-    if (gone && worker.size <= 0) {
+    const outside = !isAt(walker, DOOR);
+    worker.size = calm ? Number(outside) : approach(worker.size, Number(outside), GROW_RATE * dt);
+    if (worker.leaving && worker.size <= 0) {
       forget(crew, id);
       return true;
     }
@@ -171,8 +182,8 @@ export function createWorkers(scene) {
     worker.heading = calm ? 0 : worker.heading + approach(0, turn, TURN_RATE * dt);
 
     worker.clock += dt;
-    const resting = session.state === "idle";
-    const docked = resting && !walking && !worker.leaving;
+    const resting = isResting(worker) && !worker.leaving;
+    const docked = resting && isAt(walker, homeFor(worker));
     bot.group.position.set(walker.x, 0, walker.z);
     bot.group.rotation.y = worker.heading;
     bot.group.scale.setScalar(Math.max(worker.size, 0.001));
@@ -186,11 +197,12 @@ export function createWorkers(scene) {
       prop.scale.setScalar(scale);
       prop.visible = scale > 0.01;
     };
-    show(worker.dock, resting && !worker.leaving);
-    show(worker.bench, BENCH_STATES.has(session.state) && !walking && !worker.leaving);
+    show(worker.dock, resting && outside);
+    const atWork = !worker.leaving && !resting && isAt(walker, homeFor(worker));
+    show(worker.bench, BENCH_STATES.has(session.state) && atWork);
 
     const active = ACTIVE_STATES.has(session.state);
-    if (session.state === "running" && !walking && !calm) {
+    if (session.state === "running" && atWork && !calm) {
       worker.sparks += dt * SPARKS_PER_SECOND;
       // Only as the hammer lands, which is the last third of each swing.
       if ((worker.clock * 1.7) % 1 > 0.9 && worker.sparks >= 1) {
@@ -198,29 +210,38 @@ export function createWorkers(scene) {
         worker.sparks = Math.min(worker.sparks - 1, 4);
       }
     }
-    return walking || posing || growing || worker.size !== 1 || Math.abs(turn) > 0.01 || (active && !calm);
+    return walking || posing || growing || worker.size !== Number(outside) || Math.abs(turn) > 0.01 || (active && !calm);
   }
 
   // Returns true while something still has to move. Resting workers don't
   // count, so a quiet world costs nothing.
   function animate(dt, calm) {
     let busy = false;
-    for (const crew of crews.values()) {
+    for (const [projectId, crew] of [...crews]) {
+      if (!calm) direct(crew);
       for (const [id, worker] of [...crew.workers]) {
         if (moveWorker(crew, id, worker, dt, calm)) busy = true;
+      }
+      if (!crew.workers.size) {
+        scene.remove(crew.plot);
+        crews.delete(projectId);
       }
     }
     return moveSparks(dt) || busy;
   }
 
   // Where each worker's face is, as a low and a high point, for the labels.
+  // For one on its way that is where it is going, or labels would dodge it
+  // step by step.
   function heads() {
     const all = [];
     for (const { plot, workers } of crews.values()) {
-      for (const { walker, session } of workers.values()) {
-        const at = y => new THREE.Vector3(walker.x, y, walker.z).applyMatrix4(plot.matrixWorld);
+      for (const worker of workers.values()) {
+        if (worker.leaving) continue;
+        const home = homeFor(worker);
+        const at = y => new THREE.Vector3(home.x, y, home.z).applyMatrix4(plot.matrixWorld);
         // A label over a blocked worker hides the one thing that must be seen.
-        const weight = session.state === "permission" ? 10 : 1;
+        const weight = worker.session.state === "permission" ? 10 : 1;
         all.push({ low: at(0.7), high: at(2), weight });
       }
     }

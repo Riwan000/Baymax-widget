@@ -23,19 +23,22 @@ function build(container) {
   const root = document.createElement("div");
   const name = document.createElement("span");
   const chip = document.createElement("span");
+  const more = document.createElement("span");
   const detail = document.createElement("div");
   root.className = "label";
   name.className = "name";
   chip.className = "chip";
+  more.className = "more";
   detail.className = "detail";
-  root.append(name, chip, detail);
+  root.append(name, chip, more, detail);
   container.append(root);
-  return { root, name, chip, detail, key: "", width: 0, height: 0 };
+  return { root, name, chip, more, detail, key: "", width: 0, height: 0 };
 }
 
 export function createLabels(container) {
   const labels = new Map();
   const point = new Vector3();
+  let shown = new Map();
 
   function write(label, project, full, detailed, hidden) {
     const crew = project.sessions.length;
@@ -43,7 +46,9 @@ export function createLabels(container) {
     if (key === label.key) return;
     label.key = key;
     label.name.textContent = truncate(project.name);
-    label.chip.textContent = STATE[project.state].label + (hidden ? ` · +${hidden} more` : "");
+    label.chip.textContent = STATE[project.state].label;
+    label.more.textContent = hidden ? `+${hidden} more` : "";
+    label.more.hidden = !hidden;
     label.chip.style.color = STATE[project.state].color;
     label.detail.textContent = [
       stageText(project.stage), crewText(crew, hidden),
@@ -87,7 +92,7 @@ export function createLabels(container) {
       const size = Math.abs(bottom.y - top.y);
       return { x: top.x, y: (top.y + bottom.y) / 2, width: size, height: size, weight };
     });
-    const shown = placeLabels(boxes, keepClear);
+    shown = placeLabels(boxes, keepClear, shown);
     for (const [id, label] of labels) {
       label.root.classList.toggle("shown", shown.has(id));
       if (shown.has(id)) {
