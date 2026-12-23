@@ -188,6 +188,8 @@ class SessionRow(QFrame):
         task_row.setSpacing(6)
 
         self.task_label = QLabel()
+        # The default guesses, and would draw a command with tags in it as markup.
+        self.task_label.setTextFormat(Qt.PlainText)
         self.task_label.setObjectName("taskLabel")
         # Without this, Qt's layout treats the label's full (un-elided) text
         # width as its minimum size, so adding a third pill (model, alongside

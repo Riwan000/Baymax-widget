@@ -4,7 +4,8 @@ directly from the desktop widget without switching to the terminal.
 
 Each card displays:
   - Session header (project name, tool badge, status dot)
-  - Full permission message text (word-wrapped)
+  - The whole request, line breaks kept, scrolling inside the card when long
+  - A warning beside the buttons when only part of the request is shown
   - One button per parsed choice token (Allow / Deny / Always / Skip / …)
 
 Clicking a button hands the raw choice token to permission_delivery (via
@@ -24,8 +25,8 @@ it (e.g. remote buttons -> terminal only) is rebuilt. It closes
 automatically when all sessions are resolved.
 """
 
-from PySide6.QtCore import QPoint, Qt, QTimer
-from PySide6.QtGui import QColor, QFont
+from PySide6.QtCore import QPoint, QSize, Qt, QTimer
+from PySide6.QtGui import QColor, QFont, QTextOption
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
@@ -34,6 +35,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSizePolicy,
+    QTextEdit,
     QVBoxLayout,
     QWidget,
 )
@@ -48,6 +50,10 @@ FAILURE_MESSAGES = {
     permission_delivery.STATUS_TERMINAL_ONLY: "This prompt requires response in the terminal.",
 }
 TERMINAL_ONLY_TEXT = "Respond in the terminal."
+
+REQUEST_TEXT_WIDTH = 440
+REQUEST_TEXT_MAX_HEIGHT = 260
+SCREEN_MARGIN = 10
 
 # Friendly labels for well-known choice tokens
 CHOICE_LABELS = {
@@ -79,6 +85,39 @@ def _choice_label(token):
 
 def _choice_color(token):
     return CHOICE_COLORS.get(token.lower(), "#7fbaa1")
+
+
+class RequestText(QTextEdit):
+    """The request, as tall as it needs to be up to a limit, then scrolling.
+
+    Not a QLabel: that one never breaks a long word, so the end of a long
+    argument was off the edge of the card, and it guesses at markup, so a
+    command with tags in it could hide part of itself."""
+
+    def __init__(self, text, parent=None):
+        super().__init__(parent)
+        self.setReadOnly(True)
+        self.setFrameShape(QFrame.NoFrame)
+        self.setFont(QFont("Consolas", 9))
+        self.setStyleSheet("QTextEdit { background: transparent; color: #a7f3d0; border: none; }")
+        self.setWordWrapMode(QTextOption.WrapAtWordBoundaryOrAnywhere)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.setPlainText(permission_delivery.force_left_to_right(text))
+        self._fit_height(REQUEST_TEXT_WIDTH)
+
+    def _fit_height(self, width):
+        self.document().setTextWidth(width)
+        needed = int(self.document().size().height()) + 2
+        self.setFixedHeight(min(needed, REQUEST_TEXT_MAX_HEIGHT))
+
+    def sizeHint(self):
+        return QSize(REQUEST_TEXT_WIDTH, self.height())
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if event.size().width() != event.oldSize().width():
+            self._fit_height(self.viewport().width())
 
 
 class PermissionCard(QFrame):
@@ -132,21 +171,15 @@ class PermissionCard(QFrame):
 
         # --- Message text ---
         msg_text = session.alert_full or session.alert or "Approval required"
-        msg = QLabel(msg_text)
-        msg.setWordWrap(True)
-        msg.setFont(QFont("Segoe UI", 9))
-        msg.setStyleSheet("color: #a7f3d0;")
-        msg.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        # Cap display height — use a scroll area if very long
-        if len(msg_text) > 300:
-            scroll = QScrollArea()
-            scroll.setWidget(msg)
-            scroll.setWidgetResizable(True)
-            scroll.setMaximumHeight(100)
-            scroll.setStyleSheet("background: transparent; border: none;")
-            layout.addWidget(scroll)
-        else:
-            layout.addWidget(msg)
+        self._text_view = RequestText(str(msg_text))
+        layout.addWidget(self._text_view)
+
+        self._cut_label = QLabel(permission_delivery.CUT_WARNING)
+        self._cut_label.setWordWrap(True)
+        self._cut_label.setFont(QFont("Segoe UI", 9, QFont.DemiBold))
+        self._cut_label.setStyleSheet("color: #fbbf24;")
+        self._cut_label.setVisible(permission_delivery.is_request_text_cut(session))
+        layout.addWidget(self._cut_label)
 
         # --- Button row ---
         btn_row = QHBoxLayout()
@@ -275,6 +308,28 @@ class PermissionCard(QFrame):
         self.adjustSize()
 
 
+class CardList(QScrollArea):
+    """As tall as its cards while they fit on the screen, then scrolling."""
+
+    def __init__(self, content, parent=None):
+        super().__init__(parent)
+        self.setWidget(content)
+        self.setWidgetResizable(True)
+        self.setFrameShape(QFrame.NoFrame)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setStyleSheet("QScrollArea { background: transparent; border: none; }")
+        self.setFixedHeight(0)  # until fit(); keeps minimumHeight() the real height
+
+    def fit(self, max_height):
+        content = self.widget()
+        content.layout().activate()
+        needed = content.sizeHint()
+        overflow = needed.height() > max_height
+        bar = self.verticalScrollBar().sizeHint().width() if overflow else 0
+        self.setFixedHeight(min(needed.height(), max_height))
+        self.setMinimumWidth(needed.width() + bar)
+
+
 class PermissionPopup(QWidget):
     """Frameless, translucent popup showing all pending permission sessions."""
 
@@ -283,7 +338,7 @@ class PermissionPopup(QWidget):
         self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setMinimumWidth(320)
-        self.setMaximumWidth(480)
+        self.setMaximumWidth(540)
 
         self._root = QWidget(self)
         self._root.setObjectName("permRoot")
@@ -335,9 +390,14 @@ class PermissionPopup(QWidget):
         self._layout.addWidget(div)
 
         # Cards container
-        self._cards_layout = QVBoxLayout()
+        cards = QWidget()
+        cards.setObjectName("permCards")
+        cards.setStyleSheet("QWidget#permCards { background: transparent; }")
+        self._cards_layout = QVBoxLayout(cards)
+        self._cards_layout.setContentsMargins(0, 0, 0, 0)
         self._cards_layout.setSpacing(6)
-        self._layout.addLayout(self._cards_layout)
+        self._card_list = CardList(cards)
+        self._layout.addWidget(self._card_list)
 
         # Session id → PermissionCard
         self._cards: dict[str, PermissionCard] = {}
@@ -354,7 +414,26 @@ class PermissionPopup(QWidget):
                 card = PermissionCard(s)
                 self._cards[s.session_id] = card
                 self._cards_layout.addWidget(card)
+        self._fit_to_screen()
+
+    def _fit_to_screen(self):
+        """Sizes the window to its cards, but never past the screen: buttons
+        below the edge could not be reached at all."""
+        screen = self.screen() or QApplication.primaryScreen()
+        if screen is None:
+            self.adjustSize()
+            return
+        avail = screen.availableGeometry()
+        before = self.size()
+        self._layout.activate()
+        title_height = self._layout.totalSizeHint().height() - self._card_list.minimumHeight()
+        self._card_list.fit(max(120, avail.height() - 2 * SCREEN_MARGIN - title_height))
         self.adjustSize()
+        # Only after it grew: this runs every second, and must not pull back a
+        # window the user has dragged partly off the screen.
+        if self.isVisible() and self.size() != before:
+            bottom = avail.y() + avail.height() - self.height() - SCREEN_MARGIN
+            self.move(self.x(), max(avail.y() + SCREEN_MARGIN, min(self.y(), bottom)))
 
     def update_sessions(self, sessions):
         """Called when the user clicks Rafiq again while popup is open — add
@@ -387,11 +466,11 @@ class PermissionPopup(QWidget):
             self.close()
             return
 
-        self.adjustSize()
+        self._fit_to_screen()
 
     def position_above(self, x, y, width=190):
         """Position the popup above the Rafiq avatar."""
-        self.adjustSize()
+        self._fit_to_screen()
         center_x = x + (width // 2)
         screen = (
             QApplication.screenAt(QPoint(int(center_x), int(y)))

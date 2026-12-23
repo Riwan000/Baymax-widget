@@ -14,6 +14,7 @@ text instead.
 """
 
 import asyncio
+import html
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
@@ -37,6 +38,41 @@ NO_COMPLETION_TOOLS = ("opencode",)
 # Upper bound on per-session detail lines in a single digest. Beyond this the
 # digest would just be the burst we are trying to avoid.
 MAX_DIGEST_LINES = 8
+
+# Telegram refuses a message over 4096 characters, counted in UTF-16 units. The
+# rest is for the card's own lines and for the result bot.py adds after a tap:
+# that edit repeats the whole text, and if refused, the user is never told what
+# became of the answer.
+MAX_CARD_REQUEST_UNITS = 3000
+
+
+def _units(text):
+    return len(text.encode("utf-16-le", "replace")) // 2
+
+
+def fit_request_text(text, limit=MAX_CARD_REQUEST_UNITS):
+    """(text, cut): the request as it fits on one card. Both ends are kept,
+    since what a long command ends with matters as much as how it starts. The
+    brackets are the hook's, which a request can't contain."""
+    if _units(text) <= limit:
+        return text, False
+    # Characters may count double, so half as many always fit.
+    keep = limit // 2 if any(ord(c) > 0xFFFF for c in text) else limit
+    keep -= 60  # the marker line
+    head, tail = text[:keep * 2 // 3], text[-(keep // 3):]
+    hidden = len(text) - len(head) - len(tail)
+    return f"{head}\n【about {hidden:,} characters not shown】\n…{tail}", True
+
+
+def card_request_text(text):
+    """fit_request_text(), with right-to-left letters kept in their place. That
+    adds two characters to a line, so it can at most double the text."""
+    shown, cut = fit_request_text(text)
+    ordered = permission_delivery.force_left_to_right(shown)
+    if _units(ordered) > MAX_CARD_REQUEST_UNITS:
+        shown, cut = fit_request_text(text, MAX_CARD_REQUEST_UNITS // 2)
+        ordered = permission_delivery.force_left_to_right(shown)
+    return ordered, cut
 
 
 class SessionWatcher:
@@ -155,9 +191,12 @@ class SessionWatcher:
         tool_name = session.tool.capitalize() if session.tool else "Claude"
         alert_text = session.alert_full or session.alert or session.current_tool_detail or session.task or "Permission required"
 
-        # Truncate if unusually long for Telegram
-        if len(alert_text) > 800:
-            alert_text = alert_text[:797] + "…"
+        shown, cut_here = card_request_text(str(alert_text))
+        warning = (
+            f"⚠️ <b>{html.escape(permission_delivery.CUT_WARNING)}</b>\n\n"
+            if cut_here or permission_delivery.is_request_text_cut(session)
+            else ""
+        )
 
         # No hook is waiting on a response file for this prompt (old hook
         # install, widget down when it fired, or the remote-answer window ran
@@ -170,11 +209,14 @@ class SessionWatcher:
             if answerable
             else "⌨️ This one has to be answered in the terminal on your PC."
         )
+        # HTML, because in Telegram's Markdown a backtick inside a command ends
+        # the code span: the rest was formatted as text, or the whole card was
+        # refused and the user never heard of the request.
         msg = (
-            f"⚡ *Rafiq Alert: Approval Required*\n\n"
-            f"📁 *Project:* `{session.project}` ({tool_name})\n"
-            f"⚙️ *Action:*\n`{alert_text}`\n\n"
-            f"{footer}"
+            f"⚡ <b>Rafiq Alert: Approval Required</b>\n\n"
+            f"📁 <b>Project:</b> <code>{html.escape(str(session.project))}</code> ({html.escape(tool_name)})\n"
+            f"⚙️ <b>Action:</b>\n<pre>{html.escape(shown)}</pre>\n\n"
+            f"{warning}{footer}"
         )
 
         # Buttons name the specific pending prompt, not a pid: bot.py resolves
@@ -196,7 +238,7 @@ class SessionWatcher:
             await self.bot.send_message(
                 chat_id=self.chat_id,
                 text=msg,
-                parse_mode="Markdown",
+                parse_mode="HTML",
                 reply_markup=keyboard,
             )
         except Exception:

@@ -39,7 +39,11 @@ class Session:
     started_at: float
     updated_at: float
     alert: str = ""
-    alert_full: str = ""          # full permission message (up to 2000 chars)
+    alert_full: str = ""          # the whole request, line breaks kept (see widget_status.py)
+    # The hook's own word on whether alert_full is only part of the request.
+    # None when it didn't say (Antigravity, or a record from an older hook);
+    # permission_delivery.is_request_text_cut() decides then.
+    alert_cut: object = None
     alert_choices: list = None    # parsed option tokens e.g. ["y","n","always"]
     # Nonce of the pending permission request (Antigravity's gated tools,
     # Claude Code's PermissionRequest hook). A response file must echo it
@@ -254,6 +258,7 @@ def _load_one(path):
             "updated_at": updated_at,
             "alert": data.get("alert", ""),
             "alert_full": data.get("alertFull", ""),
+            "alert_cut": data.get("alertCut"),
             "alert_choices": data.get("alertChoices") or None,
             "perm_request_id": str(data.get("permRequestId") or ""),
             "tokens_in": int(tokens.get("input") or 0),

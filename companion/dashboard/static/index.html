@@ -94,7 +94,10 @@
   .meta { color: var(--muted-strong); font-size: 12.5px; font-weight: 500; grid-column: 1 / -1; }
   .task { grid-column: 1 / -1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: #d1fae5; }
   .alert { grid-column: 1 / -1; background: rgba(6, 26, 20, .85); border: 1px solid rgba(245, 158, 11, .45); border-radius: 6px; padding: 8px 10px;
-    font-family: Consolas, monospace; font-size: 12px; white-space: pre-wrap; max-height: 120px; overflow: auto; }
+    font-family: Consolas, monospace; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: min(320px, 45vh); overflow: auto;
+    /* Every character stays in the order it is run in; Hebrew or Arabic letters alone could swap a command's parts. */
+    direction: ltr; unicode-bidi: isolate-override; }
+  .cut { color: #fde047; font-size: 12.5px; font-weight: 500; }
   .actions { grid-column: 1 / -1; display: flex; gap: 8px; align-items: center; }
   .empty { color: var(--muted-strong); text-align: center; padding: 40px 0; font-size: 13.5px; }
   .sys-wrap { display: grid; grid-template-columns: minmax(0, 1fr) 260px; gap: 14px; align-items: start; }
@@ -517,11 +520,13 @@ function renderSessions(sessions) {
   $("permBadge").innerHTML = perms ? `<span class="pill permission">${perms}</span>` : "";
   document.title = perms ? `(${perms}) Approval required — Workspace Console` : "Workspace Console";
   // Rebuild only on real changes, so buttons aren't replaced under the cursor mid-click
-  const sig = JSON.stringify(sessions.map(s => [s.id, s.status, s.task, s.current_tool_detail, s.alert, s.context_label, s.turn_started_at, s.prompt_id, s.can_approve]));
+  const sig = JSON.stringify(sessions.map(s => [s.id, s.status, s.task, s.current_tool_detail, s.alert, s.context_label, s.turn_started_at, s.prompt_id, s.can_approve, s.alert_cut]));
   if (sig === lastSig) return;
   lastSig = sig;
   const list = $("sessionList");
   if (!sessions.length) { list.innerHTML = '<div class="empty">No active AI sessions.</div>'; return; }
+  // Any session's change rebuilds the list; someone reading a long request must not be sent back to its top.
+  const scrolled = new Map([...list.querySelectorAll(".alert")].map(el => [el.dataset.prompt, el.scrollTop]));
   list.innerHTML = sessions.map(s => {
     // status lands in class attributes, so it is allow-listed, not just escaped:
     // an unknown value from a crafted status file simply gets no styling.
@@ -535,13 +540,14 @@ function renderSessions(sessions) {
       <div class="sub">${timer}</div>
       ${s.task ? `<div class="task" title="${esc(s.task)}">${esc(s.task)}</div>` : ""}
       <div class="meta">${s.current_tool ? esc(s.current_tool_detail || s.current_tool) : ""}${s.model ? `${s.current_tool ? " · " : ""}${esc(s.model)}` : ""}${s.context_label ? ` · ${esc(s.context_label)} ctx` : ""}</div>
-      ${s.status === "permission" ? `<div class="alert">${esc(s.alert || "Approval required")}</div>
+      ${s.status === "permission" ? `<div class="alert" data-prompt="${esc(s.prompt_id)}" tabindex="0">${esc(s.alert || "Approval required")}</div>
         ${s.can_approve ? `<div class="actions"><button class="btn approve" data-id="${esc(s.id)}" data-prompt="${esc(s.prompt_id)}" data-decision="allow" onclick="decide(this)">Approve</button>
-        <button class="btn deny" data-id="${esc(s.id)}" data-prompt="${esc(s.prompt_id)}" data-decision="deny" onclick="decide(this)">Deny</button></div>`
+        <button class="btn deny" data-id="${esc(s.id)}" data-prompt="${esc(s.prompt_id)}" data-decision="deny" onclick="decide(this)">Deny</button>${s.alert_cut ? `<span class="cut">⚠ Only part of this request is shown. To see all of it, answer in the terminal.</span>` : ""}</div>`
         : `<div class="actions"><span class="sub">Respond in the terminal.</span>
         <button class="btn ghost" data-id="${esc(s.id)}" onclick="focusTerminal(this)">Focus terminal</button></div>`}` : ""}
     </div>`;
   }).join("");
+  list.querySelectorAll(".alert").forEach(el => { el.scrollTop = scrolled.get(el.dataset.prompt) || 0; });
   tickTimers();
 }
 function tickTimers() {

@@ -46,8 +46,10 @@ rafiq_graph = _LazyRafiqGraph()
 from companion.health.sensor import health_manager
 from companion.system_monitor import get_system_monitor
 from companion.telegram_bridge import config, pairing
+from companion.telegram_bridge.watcher import fit_request_text
 
 _FINGERPRINT_RE = re.compile(r"^[0-9a-f]{%d}$" % permission_delivery.FINGERPRINT_CHARS)
+MAX_EXPLAINED_CHARS = 2000
 UNAUTHORIZED_TEXT = "⛔ Unauthorized. This Rafiq companion is private."
 
 # Per-chat sliding conversation history so follow-ups like "Yes" or
@@ -512,6 +514,9 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await query.message.reply_text("This permission request is no longer pending.")
             return
         cmd_text = session.alert_full or session.alert or session.current_tool_detail or "Command details unavailable."
+        # The model may be a hosted one: a whole file's new content is more than
+        # it needs to say what the action does.
+        cmd_text, _ = fit_request_text(str(cmd_text), MAX_EXPLAINED_CHARS)
         explanation_state = {
             "user_message": f"Explain what this terminal command does in 2 simple sentences: `{cmd_text}`",
             "task_type": "code",

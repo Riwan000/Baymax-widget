@@ -20,7 +20,7 @@ A lightweight, always-on-top desktop widget and roaming taskbar companion (**Raf
   - **Clean Matte Speech Bubble**: Deep spruce `#061a14` card with malachite border and downward pointer, showing active task icons and rotating multi-task preview.
   - **Matching Taskbar Icon**: The app icon is that same companion's head, not a lookalike — `ui/avatar_portrait.py` replays the avatar's own draw code into an offscreen pixmap and masks it to the head, so `companion/data/rafiq.ico` is regenerated from the real artwork on next launch and can never drift out of sync with him. The head alone is what survives a 16px taskbar button; the legs and body would be a few grey pixels beneath it. The same head appears in both headers: beside "AI Sessions" in the widget, and as an inlined PNG (`companion/data/rafiq-head.png`, rewritten whenever the `.ico` changes) in Mission Control's page header, which used to draw its own CSS circle-and-dots Rafiq — a second drawing that drifted the same way the old icon did.
 - **1-Click Permission Popup**: When any session needs approval (e.g. `git push`, bash commands, gated tools), click Rafiq to open an interactive floating card directly on your desktop:
-  - View full word-wrapped permission prompts.
+  - View the whole request, line breaks included; a long one scrolls.
   - Click **Allow**, **Deny**, or **Always** without having to find or switch to your terminal.
   - **Claude Code**: Answered through Claude Code's own `PermissionRequest` hook — never by typing into a window. See [How remote approvals work](#how-remote-approvals-work).
   - **Google Antigravity**: Communicates decisions directly via atomic response files read by the `PreToolUse` lifecycle hook.
@@ -188,7 +188,7 @@ Approving a Claude Code prompt from the popup, the dashboard, or Telegram used t
 
 Claude Code now gets its answer the same way Antigravity always has — through a file the hook waits for:
 
-1. When Claude Code is about to ask for permission, it runs the widget's **`PermissionRequest`** hook. The hook marks the session as *waiting for permission*, with the full command or file path, and a random per-request id.
+1. When Claude Code is about to ask for permission, it runs the widget's **`PermissionRequest`** hook. The hook marks the session as *waiting for permission*, with [every input of the call](#what-a-request-shows), and a random per-request id.
 2. The popup, dashboard, and Telegram show the prompt. Your click writes `_perm_response_<session>_<id>.json` into `~/.claude/widget-status/`.
 3. The hook picks the file up (it checks every 100 ms) and hands Claude Code the decision: **Allow**, **Deny** (Claude is told it was denied from the widget), or **Always** — allow, plus the "don't ask again" rule Claude Code itself suggested for this prompt. Only allow rules, extra working directories, and accept-edits mode are ever echoed back; a mode switch to bypass-permissions never is. **Always** is only on the popup: a one-tap approve from your phone or the dashboard is always a plain allow.
 
@@ -197,6 +197,23 @@ Claude Code now gets its answer the same way Antigravity always has — through 
 The wait is **20 seconds** by default; set `WIDGET_PERMISSION_WAIT_SECONDS` (in the environment Claude Code runs in) to change it — `0` turns remote answers off, and values are capped at 110 s because `install.py` gives the hook a 120 s timeout. Short is deliberate: Claude Code's documentation doesn't say whether its terminal dialog is drawn while the hook is still running, so the widget assumes it isn't — if you're sitting at the terminal, a long wait would mean staring at a prompt you can't answer yet.
 
 When a prompt *can't* be answered remotely — the hook timed out, the widget wasn't running when it fired, or the hooks were installed by an older `install.py` — every surface says **"answer in the terminal"** and offers a **Focus terminal** button instead (the same window-focusing as clicking a session row; it never types). If you click Approve just as the hook gives up, you're told it didn't arrive rather than shown a false "Approved".
+
+#### What a request shows
+
+What you approve is what runs, so the text is the whole request. Every input the tool gets is listed, not just the command or the path: for an edit the old and the new text, for a write the content, for a `Bash` call also its timeout or whether it runs in the background. A switched-off sandbox comes first, with a warning:
+
+```
+Bash
+【⚠ SANDBOX OFF · dangerouslyDisableSandbox】 true
+【command · 2 lines】
+│ echo hi # tidy up
+│ rm -rf ~/x
+【description】 Tidy up
+```
+
+It used to be one line, which made that `rm` look like part of the comment. The agent writes these values, so it must not be able to fake a label: `【` and `】` only ever come from the widget. Inside a value they are spelled out (`⟨U+3010⟩`), and so are characters that draw nothing or change the order of the text around them, such as a lone carriage return or a right-to-left override. This also applies to the joiners some emoji are built with.
+
+A request over 16,000 characters is cut. The command and the path are kept before anything else, long values keep their beginning and end, and the place where text is missing says how much. The popup, Mission Control and Telegram then warn beside the buttons that only part is shown; Rafiq World doesn't offer Approve at all. Telegram has room for about 3,000 characters, so it cuts, and warns, sooner. A request the hook can't read is left to the terminal. Antigravity's requests don't have this format yet: they are still one line, with long commands shortened.
 
 A running Mission Control window or Telegram bot on its own isn't enough for remote answers: the hook waits only while the widget (`app.py`) is running, since that's what hosts them normally.
 
@@ -235,7 +252,7 @@ A building shows up to four robots; its label says how many more there are, and 
 
 The **Agents** panel on the right lists every live agent by project, with those needing your approval on top. Click one to fly to it and open its details: how large its context is, when it started, and **Go to its window**, which brings its terminal forward (not offered when Rafiq doesn't know the window, as with OpenCode). The red counter at the top takes you straight to an agent that is waiting. While your pointer is over the panel the list holds its order and the open agent stays put, even when others start or end above it. If it does have to move, Approve and Deny switch off for a second, so a click can't land on them by accident. **Hide agents** gives the whole window to the world.
 
-An agent waiting for approval shows its request as the hook reported it (a file edit shows the file, not the new text), with **Approve** and **Deny** below it. **Approve** stays off until you have scrolled to the end of a long request, and isn't offered at all when the text was cut short (a command over 2,000 characters). The answer only counts for the text on screen: if the agent has moved on to another request, the click is refused and the new text is shown instead. When Rafiq is no longer able to pass the answer on, the panel says to answer in the terminal. "Always allow" stays in the desktop popup and the terminal.
+An agent waiting for approval shows its [whole request](#what-a-request-shows) (a file edit with its old and new text), with **Approve** and **Deny** below it. **Approve** stays off until you have scrolled to the end of a long request, and isn't offered at all when the text was cut short (over 16,000 characters, or an Antigravity command its hook shortened). The answer only counts for the text on screen: if the agent has moved on to another request, the click is refused and the new text is shown instead. When Rafiq is no longer able to pass the answer on, the panel says to answer in the terminal. "Always allow" stays in the desktop popup and the terminal.
 
 Buildings keep their place: new projects are added at the edge and never move existing ones. Set a project's type, stage or name, or hide it, in `companion/data/world.json`:
 

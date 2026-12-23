@@ -33,6 +33,7 @@ import re
 import subprocess
 import threading
 import time
+import unicodedata
 
 import status_store
 
@@ -71,9 +72,13 @@ _SAFE_TOKEN_RE = re.compile(r"^[a-z0-9]{1,16}$")
 
 FINGERPRINT_CHARS = 16
 
-# MAX_ALERT_FULL_CHARS in both hooks, which cut alertFull there and leave no
-# mark. Repeated because the hooks must not import from here.
+# MAX_ALERT_FULL_CHARS in both hooks. The Antigravity hook, and Claude Code
+# hooks from before alertCut, cut alertFull there and leave no mark. Repeated
+# because the hooks must not import from here.
 HOOK_ALERT_LIMIT_CHARS = 2000
+
+# Shown beside the buttons of every surface that offers Approve on a cut text.
+CUT_WARNING = "Only part of this request is shown. To see all of it, answer in the terminal."
 
 # Same rule as sanitize_session_id() in both hooks: the ids the hooks write
 # never contain anything else, so a record that does was not written by them.
@@ -107,10 +112,27 @@ def is_request_text_cut(session):
     """True if the text shown for this prompt may be only its beginning.
 
     The rest could be anything ("...long harmless start; rm -rf x"), so a
-    surface should not offer Approve on it. Errs towards True: a command that
+    surface should not offer Approve on it, or has to say so beside it.
+    Errs towards True: only an exact False from the hook means "whole". A
+    record without the hook's word is judged by its text, where a command that
     really ends in "…", or is exactly as long as the limit, counts as cut."""
+    if session.alert_cut is not None:
+        return session.alert_cut is not False
     text = str(session.alert_full or session.alert or "")
     return len(text) >= HOOK_ALERT_LIMIT_CHARS or text.rstrip().endswith("…")
+
+
+def force_left_to_right(text):
+    """The text with every line drawn in the order it is stored and run in.
+
+    Hebrew or Arabic letters alone, without any control character, are enough
+    to make a line's parts trade places on screen. The web pages prevent that
+    in CSS; Qt and Telegram only understand the override characters. Only
+    lines that need them get them, so copying a command stays clean."""
+    return "\n".join(
+        f"\u202d{line}\u202c" if any(unicodedata.bidirectional(c) in ("R", "AL", "AN") for c in line) else line
+        for line in text.split("\n")
+    )
 
 
 def _choices_for(session):
