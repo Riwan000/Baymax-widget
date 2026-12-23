@@ -215,6 +215,20 @@ Mission Control is served by the widget at `http://127.0.0.1:8642` (`RAFIQ_DASHB
 
 ---
 
+### Rafiq World
+
+**Open World** in the Workspace Console opens a 3D view of all your projects in its own window (or visit `http://127.0.0.1:8642/world`). Each project is a building. Its construction stage is the project's engineer-harness stage: a staked-out plot at stage 1, a blueprint at 4, a steel frame at 6, floors going up at 7, a finished building with trees at 9. A project without harness data is drawn at stage 7 and its label says "stage assumed". Lit windows mean a session is working there, and a flashing red beacon means one needs your approval. Drag to turn, scroll to zoom, click a building to fly to it, and press Esc for the overview.
+
+Buildings keep their place: new projects are added on the outside of the rings and never move existing ones. Set a project's type, stage or name, or hide it, in `companion/data/world.json`:
+
+```json
+{"projects": {"C:/code/shop": {"type": "client", "stage": 5, "displayName": "Shop"}}, "hideProjects": ["C:/code/scratch"]}
+```
+
+The window is a separate process because the Workspace Console runs Chromium with GPU compositing off to prevent black flashes, and that flag applies to a whole process: with it, 3D ran at 14 fps and used more CPU than 60 fps does without it. World draws at 30 fps, 15 when another window has focus, not at all while minimised, and stops between updates when nothing is moving. `RAFIQ_WORLD_CHROMIUM_FLAGS` overrides its flags.
+
+Three.js is included in `companion/dashboard/static/world/`, so the page loads nothing from the internet. To look at the page with made-up projects, or measure it, run `python tests/world_probe.py --projects 100 --shot world.png`.
+
 ## Claude plan-limit badge
 
 The token pills tell you what a *session* has used, but not what your Claude **subscription** has left — and that's the number that actually decides whether the next long task gets throttled. The header therefore carries a second badge next to the OpenRouter one, e.g. `⏱ 5h 62% · 7d 31%`: how much of the rolling 5-hour and weekly limits is used. It turns amber from 70% and red from 90% of the *highest* limit - including the 7-day Sonnet and Opus limits, which the badge text doesn't show (so it can be red while reading `5h 10% · 7d 20%`; the tooltip lists every limit); hover for the plan name and every limit with its reset time (`resets in 2h 14m`), click to refresh. The tray menu mirrors it.

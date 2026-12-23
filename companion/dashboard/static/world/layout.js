@@ -30,17 +30,6 @@ export function worldRadius(slots) {
   return ringRadius(outer) + WORLD_MARGIN;
 }
 
-// Camera distance at which a disc of this radius fits the free part of the
-// window. The projected disc is as wide as it is round but squashed by the
-// camera's tilt, plus the height of the buildings standing on it.
-export function fitDistance({ radius, height, fovDegrees, aspect, freeWidth, polar }) {
-  const tanV = Math.tan((fovDegrees * Math.PI) / 360);
-  const tanH = tanV * aspect * freeWidth;
-  const halfHeight = radius * Math.cos(polar) + height * Math.sin(polar);
-  const nearEdge = radius * Math.sin(polar);
-  return Math.max(radius / tanH, halfHeight / tanV) + nearEdge * 0.55;
-}
-
 // Greedy label placement: the most important label wins a contested spot.
 // Boxes are { id, x, y, width, height }, already sorted by importance.
 export function visibleLabels(boxes) {

@@ -42,7 +42,7 @@ if sys.platform == "win32" and "QTWEBENGINE_CHROMIUM_FLAGS" not in os.environ:
         "--disable-features=CalculateNativeWinOcclusion"
     )
 
-from PySide6.QtCore import QLockFile, QSettings, Qt, QTimer, QUrl
+from PySide6.QtCore import QLockFile, QProcess, QSettings, Qt, QTimer, QUrl
 from PySide6.QtGui import QIcon
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWebEngineCore import QWebEnginePage
@@ -162,6 +162,13 @@ def restart_stale_daemon(port):
     return server_alive(port, timeout=0.3)
 
 
+def open_world_window():
+    """Starts Rafiq World as its own process. It cannot be a view in here: 3D
+    needs the GPU compositing this process turns off, and Chromium's flags
+    apply to a whole process. A second click just raises the open window."""
+    QProcess.startDetached(sys.executable, [str(Path(__file__).with_name("world_window.py"))])
+
+
 class _MissionControlPage(QWebEnginePage):
     def __init__(self, window, parent=None):
         super().__init__(parent)
@@ -174,15 +181,24 @@ class _MissionControlPage(QWebEnginePage):
         if url.scheme() in ("rafiq", "baymax") and url.host() == "restart":
             QTimer.singleShot(0, self._window.restart_daemon_and_reload)
             return False
+        if url.scheme() == "rafiq" and url.host() == "world":
+            QTimer.singleShot(0, open_world_window)
+            return False
         return super().acceptNavigationRequest(url, nav_type, is_main_frame)
 
 
 class MissionControlWindow(QMainWindow):
+    # What world_window.py changes for its own window.
+    PAGE_PATH = "/"
+    TITLE = "Workspace Console"
+    SETTINGS_NAME = "MissionControl"
+    SCRIPT_PATH = Path(__file__).resolve()
+
     def __init__(self, port, stale=False):
         super().__init__()
         self.port = port
-        self.url = QUrl(f"http://127.0.0.1:{port}/")
-        self.setWindowTitle("Workspace Console")
+        self.url = QUrl(f"http://127.0.0.1:{port}{self.PAGE_PATH}")
+        self.setWindowTitle(self.TITLE)
         self.setMinimumSize(900, 600)
 
         self.view = QWebEngineView(self)
@@ -193,7 +209,7 @@ class MissionControlWindow(QMainWindow):
         self.setCentralWidget(self.view)
         self.setStyleSheet("QMainWindow { background: #061a14; }")
 
-        self._settings = QSettings("Rafiq", "MissionControl")
+        self._settings = QSettings("Rafiq", self.SETTINGS_NAME)
         geo = self._settings.value("geometry")
         if geo is None or not self.restoreGeometry(geo):
             self.resize(1280, 820)
@@ -209,8 +225,8 @@ class MissionControlWindow(QMainWindow):
         apply_window_taskbar_identity(
             self,
             app_id=APP_ID,
-            script_path=Path(__file__).resolve(),
-            display_name="Workspace Console",
+            script_path=self.SCRIPT_PATH,
+            display_name=self.TITLE,
         )
 
     def showEvent(self, event):
@@ -218,8 +234,8 @@ class MissionControlWindow(QMainWindow):
         apply_window_taskbar_identity(
             self,
             app_id=APP_ID,
-            script_path=Path(__file__).resolve(),
-            display_name="Workspace Console",
+            script_path=self.SCRIPT_PATH,
+            display_name=self.TITLE,
         )
 
     def restart_daemon_and_reload(self):
@@ -247,26 +263,26 @@ class MissionControlWindow(QMainWindow):
         super().closeEvent(event)
 
 
-def main():
+def main(window_class=MissionControlWindow, instance_key=INSTANCE_KEY):
     # Own taskbar identity (otherwise Windows groups it under python.exe)
     set_process_app_id(APP_ID)
 
     QApplication.setAttribute(Qt.AA_ShareOpenGLContexts)
     app = QApplication(sys.argv)
-    app.setApplicationName("Workspace Console")
+    app.setApplicationName(window_class.TITLE)
 
     # Single instance: ask an existing window to come forward, then exit
     probe = QLocalSocket()
-    probe.connectToServer(INSTANCE_KEY)
+    probe.connectToServer(instance_key)
     if probe.waitForConnected(300):
         probe.write(b"show")
         probe.waitForBytesWritten(300)
         probe.disconnectFromServer()
         return 0
 
-    QLocalServer.removeServer(INSTANCE_KEY)
+    QLocalServer.removeServer(instance_key)
     instance_server = QLocalServer()
-    instance_server.listen(INSTANCE_KEY)
+    instance_server.listen(instance_key)
 
     try:
         app.setWindowIcon(make_rafiq_icon())
@@ -277,7 +293,7 @@ def main():
     port = get_port()
     ensure_server(port)
 
-    window = MissionControlWindow(port, stale=server_is_stale(port))
+    window = window_class(port, stale=server_is_stale(port))
     instance_server.newConnection.connect(
         lambda: (instance_server.nextPendingConnection(), window.bring_to_front())
     )

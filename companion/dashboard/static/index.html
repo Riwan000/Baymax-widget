@@ -40,7 +40,7 @@
   .face i { position: absolute; top: 16px; left: 12px; right: 12px; height: 2px; background: #0b1220; }
   h1 { font-size: 16px; margin: 0; letter-spacing: .2px; font-weight: 600; }
   .sub { color: var(--muted-strong); font-size: 12.5px; font-weight: 500; }
-  .live { margin-left: auto; display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--muted-strong); font-weight: 500; }
+  .live { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--muted-strong); font-weight: 500; }
   .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--red); }
   .dot.on { background: var(--mal); }
   .ico { width: 14px; height: 14px; stroke: currentColor; fill: none; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; flex: none; vertical-align: -2px; }
@@ -140,6 +140,7 @@
     <h1>Workspace Console</h1>
     <div class="sub" id="clock">—</div>
   </div>
+  <a class="btn ghost" id="openWorld" href="rafiq://world" style="margin-left:auto;text-decoration:none">Open World</a>
   <div class="live"><span class="dot" id="liveDot"></span><span id="liveText">Connecting…</span></div>
 </header>
 
@@ -954,6 +955,9 @@ async function savePosReview() {
 
 // Boot
 $("fatigueScale").innerHTML = Array.from({ length: 10 }, (_, i) => `<button onclick="setFatigue(${i + 1})">${i + 1}</button>`).join("");
+// "rafiq://" only means something inside the desktop window; a plain browser
+// opens the page itself.
+if (!/QtWebEngine/.test(navigator.userAgent)) { $("openWorld").href = "/world"; $("openWorld").target = "_blank"; }
 setInterval(tickTimers, 1000);  // tick running timers in place between snapshots
 setInterval(loadHealth, 60000);
 setInterval(loadTodos, 30000);  // picks up tasks added from the widget, hotkey or Telegram

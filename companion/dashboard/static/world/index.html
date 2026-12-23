@@ -1,9 +1,22 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>Rafiq World</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="rafiq-token" content="__RAFIQ_TOKEN__">
+<title>Rafiq World</title>
+<link rel="stylesheet" href="/world/world.css">
+<script type="module" src="/world/main.js"></script>
 </head>
-<body></body>
+<body>
+<div id="view"></div>
+<div id="labels"></div>
+<header>
+  <h1>Rafiq World</h1>
+  <span id="summary"></span>
+  <span id="blocked" role="status" hidden></span>
+  <button id="overview" type="button" title="Show every building (Esc)">Overview</button>
+</header>
+<div id="notice" role="status" hidden></div>
+</body>
 </html>

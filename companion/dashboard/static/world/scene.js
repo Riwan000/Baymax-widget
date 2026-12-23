@@ -1,0 +1,181 @@
+// The island and everything standing on it.
+import * as THREE from "./three.module.js";
+import { createBuilding } from "./building.js";
+import { ringRadius, slotPlace, worldRadius } from "./layout.js";
+import { STATE } from "./palette.js";
+import { diffWorld, isActive } from "./state.js";
+
+const NIGHT = 0x061a14;
+const MAX_BEACONS = 512;
+const LIGHT_EASE = 3;
+const JIB_SPEED = 0.25;
+const WINDOW_LIGHT = { active: 1.5, idle: 0.35, offline: 0.03 };
+
+const flat = (geometry, color, y) => {
+  const mesh = new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({ color, roughness: 0.95 }));
+  mesh.rotation.x = -Math.PI / 2;
+  mesh.position.y = y;
+  mesh.receiveShadow = true;
+  return mesh;
+};
+
+export function createScene(renderer) {
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(NIGHT);
+  scene.add(new THREE.HemisphereLight(0xb9f2de, 0x143527, 1.9));
+  const sun = new THREE.DirectionalLight(0xfff0d6, 2.6);
+  sun.castShadow = true;
+  sun.shadow.mapSize.set(2048, 2048);
+  sun.shadow.normalBias = 0.05;
+  scene.add(sun, sun.target);
+  const rim = new THREE.DirectionalLight(0x2ee6a6, 0.7);
+  rim.position.set(-12, 8, -14);
+  scene.add(rim);
+
+  // Buildings stand still, so shadows are redrawn only when one changes.
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFShadowMap;
+  renderer.shadowMap.autoUpdate = false;
+
+  const beacons = new THREE.InstancedMesh(
+    new THREE.SphereGeometry(0.2, 12, 8), new THREE.MeshBasicMaterial(), MAX_BEACONS,
+  );
+  beacons.count = 0;
+  beacons.frustumCulled = false;
+  scene.add(beacons);
+
+  const buildings = new Map();
+  let projects = new Map();
+  let island = null;
+  let radius = 0;
+
+  function layIsland(nextRadius) {
+    if (island) {
+      island.traverse(node => {
+        node.geometry?.dispose();
+        node.material?.dispose();
+      });
+      island.removeFromParent();
+    }
+    radius = nextRadius;
+    island = new THREE.Group();
+    const ground = new THREE.Mesh(
+      new THREE.CylinderGeometry(radius, radius + 0.8, 1.6, 96),
+      new THREE.MeshStandardMaterial({ color: 0x0c2a20, roughness: 1 }),
+    );
+    ground.position.y = -0.8;
+    ground.receiveShadow = true;
+    island.add(ground, flat(new THREE.CircleGeometry(4.4, 48), 0x123b2d, 0.02));
+    const edge = flat(new THREE.RingGeometry(4.4, 4.55, 64), 0x2ee6a6, 0.03);
+    edge.material.emissive.set(0x2ee6a6);
+    edge.material.emissiveIntensity = 0.5;
+    island.add(edge);
+    for (let ring = 0; ringRadius(ring) < radius; ring++) {
+      const road = ringRadius(ring) - 4.4;
+      island.add(flat(new THREE.RingGeometry(road - 0.75, road + 0.75, 96), 0x143a2d, 0.012));
+    }
+    scene.add(island);
+
+    const reach = radius + 6;
+    Object.assign(sun.shadow.camera, { left: -reach, right: reach, top: reach, bottom: -reach, near: 1, far: reach * 4 });
+    sun.shadow.camera.updateProjectionMatrix();
+    sun.position.set(reach * 0.7, reach * 1.3, reach * 0.8);
+  }
+  layIsland(worldRadius([]));
+
+  function place(project) {
+    buildings.get(project.id)?.dispose();
+    const building = createBuilding(project, slotPlace(project.slot));
+    building.light = 0;
+    buildings.set(project.id, building);
+    scene.add(building.group);
+  }
+
+  // Returns true when buildings came or went, so the view needs framing again.
+  function apply(model) {
+    const change = diffWorld(projects, model);
+    projects = change.next;
+    for (const id of change.removed) {
+      buildings.get(id).dispose();
+      buildings.delete(id);
+    }
+    for (const project of [...change.added, ...change.reshaped]) place(project);
+    const moved = change.added.length + change.removed.length > 0;
+    if (moved || change.reshaped.length) renderer.shadowMap.needsUpdate = true;
+    const next = worldRadius([...projects.values()].map(p => p.slot));
+    if (next !== radius) layIsland(next);
+    return moved;
+  }
+
+  // The corners of every plot, for the camera to keep in view.
+  function landmarks() {
+    const points = [];
+    for (const { bounds } of buildings.values()) {
+      for (const x of [bounds.min.x, bounds.max.x]) {
+        for (const z of [bounds.min.z, bounds.max.z]) {
+          points.push(new THREE.Vector3(x, bounds.min.y, z), new THREE.Vector3(x, bounds.max.y, z));
+        }
+      }
+    }
+    return points;
+  }
+
+  const matrix = new THREE.Matrix4();
+  const color = new THREE.Color();
+  const still = new THREE.Quaternion();
+  const size = new THREE.Vector3();
+
+  // Returns true while something still has to move.
+  function animate(time, dt, calm) {
+    let busy = false;
+    let index = 0;
+    for (const [id, project] of projects) {
+      const building = buildings.get(id);
+      const active = isActive(project);
+      const goal = active ? WINDOW_LIGHT.active : project.state === "offline" ? WINDOW_LIGHT.offline : WINDOW_LIGHT.idle;
+      building.light += (goal - building.light) * (1 - Math.exp(-LIGHT_EASE * dt));
+      if (Math.abs(goal - building.light) > 0.01) busy = true;
+      if (building.facade) building.facade.material.emissiveIntensity = building.light;
+      if (active && !calm) {
+        busy = true;
+        if (building.jib) building.jib.rotation.y += dt * JIB_SPEED;
+      }
+
+      const blocked = project.state === "permission";
+      const pulse = calm || !active ? 0.5 : 0.5 + 0.5 * Math.sin(time * (blocked ? 9 : 2.5));
+      const scale = blocked ? 1.7 + pulse * 0.9 : active ? 1 + pulse * 0.25 : 0.7;
+      color.set(STATE[project.state].color);
+      if (!active) color.multiplyScalar(0.45);
+      else if (blocked) color.multiplyScalar(0.7 + pulse * 0.9);
+      if (index < MAX_BEACONS) {
+        beacons.setMatrixAt(index, matrix.compose(building.beacon, still, size.setScalar(scale)));
+        beacons.setColorAt(index, color);
+        index += 1;
+      }
+    }
+    beacons.count = index;
+    beacons.instanceMatrix.needsUpdate = true;
+    if (beacons.instanceColor) beacons.instanceColor.needsUpdate = true;
+    return busy;
+  }
+
+  const raycaster = new THREE.Raycaster();
+  const hit = new THREE.Vector3();
+  function pick(pointer, camera) {
+    raycaster.setFromCamera(pointer, camera);
+    let nearest = null;
+    let best = Infinity;
+    for (const [id, building] of buildings) {
+      if (!raycaster.ray.intersectBox(building.bounds, hit)) continue;
+      const distance = hit.distanceTo(raycaster.ray.origin);
+      if (distance < best) [nearest, best] = [id, distance];
+    }
+    return nearest;
+  }
+
+  return {
+    scene, buildings, apply, landmarks, animate, pick,
+    get projects() { return projects; },
+    get radius() { return radius; },
+  };
+}
