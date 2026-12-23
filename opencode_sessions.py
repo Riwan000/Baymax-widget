@@ -39,6 +39,14 @@ CACHE_TTL_SECONDS = 2.0
 
 _cache = {"at": 0.0, "rows": []}
 
+# Lifetime totals read every session ever, and move slowly.
+TOTALS_CACHE_TTL_SECONDS = 30.0
+_totals_cache = {"at": 0.0, "by_db": {}}
+
+# This provider runs Claude Code, whose own history already holds the same
+# calls. Same rule as hooks/agent_usage.py.
+CLAUDE_BACKED_PROVIDERS = frozenset({"claude-agent"})
+
 
 def default_db_paths():
     override = os.environ.get("OPENCODE_STATUS_DB")
@@ -143,6 +151,8 @@ def closed_tab_session_ids(paths=None):
 def clear_cache():
     _cache["at"] = 0.0
     _cache["rows"] = []
+    _totals_cache["at"] = 0.0
+    _totals_cache["by_db"] = {}
 
 
 def _connect(path):
@@ -342,3 +352,74 @@ def query_sessions(db_paths=None, now=None, desktop_state_paths=None):
         _cache["at"] = now
         _cache["rows"] = rows
     return [dict(row) for row in rows]
+
+
+def _is_claude_backed(raw_model):
+    try:
+        data = json.loads(raw_model or "")
+    except (TypeError, ValueError):
+        return False
+    return isinstance(data, dict) and data.get("providerID") in CLAUDE_BACKED_PROVIDERS
+
+
+def _read_totals(path):
+    """{session_id: row} for every session in one database, or None if it
+    could not be read. A missing database is simply empty."""
+    if not path.exists():
+        return {}
+    try:
+        conn = _connect(path)
+    except (sqlite3.Error, OSError):
+        return None
+    try:
+        rows = conn.execute(
+            "SELECT id, directory, model, time_updated, tokens_input, tokens_output"
+            " FROM session_v2"
+        ).fetchall()
+    except sqlite3.Error:
+        return None
+    finally:
+        conn.close()
+    return {
+        session_id: {
+            "directory": directory,
+            "tokens": int(tokens_in or 0) + int(tokens_out or 0),
+            "updated_at": (updated or 0) / 1000.0,
+        }
+        for session_id, directory, model, updated, tokens_in, tokens_out in rows
+        if directory and not _is_claude_backed(model)
+    }
+
+
+def query_token_totals(db_paths=None, now=None):
+    """Lifetime tokens for every OpenCode session, as directory / tokens /
+    updated_at rows.
+
+    query_sessions() cannot answer this: it only returns sessions touched in
+    the last 15 minutes, so a total built on it shrinks whenever one goes
+    quiet. Subagent and archived sessions count here - their tokens were
+    spent. A database that is locked keeps its previous rows, for the same
+    reason a total must not dip."""
+    now = time.time() if now is None else now
+    use_default = db_paths is None
+    paths = default_db_paths() if use_default else [Path(p) for p in db_paths]
+    previous = _totals_cache["by_db"]
+    fresh = now - _totals_cache["at"] < TOTALS_CACHE_TTL_SECONDS
+    if use_default and fresh and set(previous) == set(paths):
+        by_db = previous
+    else:
+        by_db = {}
+        for path in paths:
+            rows = _read_totals(path)
+            by_db[path] = previous.get(path, {}) if rows is None else rows
+        if use_default:
+            _totals_cache["at"] = now
+            _totals_cache["by_db"] = by_db
+
+    merged = {}
+    for rows in by_db.values():
+        for session_id, row in rows.items():
+            known = merged.get(session_id)
+            if known is None or row["updated_at"] > known["updated_at"]:
+                merged[session_id] = row
+    return [dict(row) for row in merged.values()]
