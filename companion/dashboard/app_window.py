@@ -23,31 +23,34 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-# Windows + QtWebEngine shows the window black during repaints and on
-# show/restore - two known Chromium issues that compound here:
-#   * gpu_compositing: the GPU-composited surface and the native window fight
-#     over the same pixels, so a scroll or redraw presents an unpainted black
-#     frame first. Disabling compositing (rasterisation still uses the GPU)
-#     makes Chromium paint straight into the window surface.
-#   * CalculateNativeWinOcclusion: Chromium treats the window as occluded and
-#     throttles/blank its renderer, which surfaces as a black flash when the
-#     window is raised or restored. It is being shown deliberately, so the
-#     heuristic is wrong for this window.
-# Both MUST be set before QtWebEngine initialises - which the imports below do
-# - so this lives at module scope, not in main(). Only set when the user has not
-# chosen their own flags, so a deliberate override still wins.
-if sys.platform == "win32" and "QTWEBENGINE_CHROMIUM_FLAGS" not in os.environ:
-    os.environ["QTWEBENGINE_CHROMIUM_FLAGS"] = (
-        "--disable-gpu-compositing "
-        "--disable-features=CalculateNativeWinOcclusion"
-    )
+# CalculateNativeWinOcclusion: Chromium treats the window as occluded and
+# throttles/blanks its renderer, which surfaces as a black flash when the window
+# is raised or restored. It is being shown deliberately, so the heuristic is
+# wrong for this window.
+#
+# --disable-gpu-compositing used to be here too, against black flashes while
+# maximising. It covers the whole process, and Rafiq World, which is in this
+# window, falls from 30 fps to about 5 with it. NIGHT, under every page, is what
+# keeps those moments from being black now. Only the first maximise of a run
+# can still flash, for up to a third of a second.
+#
+# MUST be set before QtWebEngine initialises - which the imports below do - so
+# this lives at module scope, not in main(). Only set when the user has not
+# chosen their own flags, so a deliberate override still wins. The old default
+# is no such choice: a widget restarted from an older window inherited it, and
+# hands it to every window it opens.
+FLAGS_VARIABLE = "QTWEBENGINE_CHROMIUM_FLAGS"
+OLD_DEFAULT_FLAGS = "--disable-gpu-compositing --disable-features=CalculateNativeWinOcclusion"
+if sys.platform == "win32" and os.environ.get(FLAGS_VARIABLE, OLD_DEFAULT_FLAGS) == OLD_DEFAULT_FLAGS:
+    os.environ[FLAGS_VARIABLE] = "--disable-features=CalculateNativeWinOcclusion"
 
-from PySide6.QtCore import QLockFile, QProcess, QSettings, Qt, QTimer, QUrl
-from PySide6.QtGui import QIcon
+from PySide6.QtCore import QLockFile, QSettings, Qt, QTimer, QUrl
+from PySide6.QtGui import QColor, QIcon
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
-from PySide6.QtWebEngineCore import QWebEnginePage
+from PySide6.QtQuickWidgets import QQuickWidget
+from PySide6.QtWebEngineCore import QWebEngineLoadingInfo, QWebEnginePage
 from PySide6.QtWebEngineWidgets import QWebEngineView
-from PySide6.QtWidgets import QApplication, QMainWindow
+from PySide6.QtWidgets import QApplication, QMainWindow, QStackedWidget
 
 import status_store
 from companion.dashboard.server import SOURCE_HASH, get_port
@@ -62,6 +65,10 @@ from companion.dashboard.icon import (
 )
 
 INSTANCE_KEY = "rafiq-mission-control"
+# The pages of the window, by the name their rafiq:// links use.
+PAGE_PATHS = {"console": "/", "world": "/world"}
+# Both pages' own background, the same as in index.html and world.css.
+NIGHT = "#061a14"
 
 
 def probe_server(port, timeout=0.6):
@@ -105,16 +112,20 @@ def ensure_server(port):
         time.sleep(0.1)
 
 
-OFFLINE_HTML = """<html><body style="background:#061a14;color:#7fbaa1;font-family:Segoe UI,sans-serif;
+OFFLINE_HTML = """<html><title>Workspace Console</title><body style="background:#061a14;color:#7fbaa1;font-family:Segoe UI,sans-serif;
 display:flex;align-items:center;justify-content:center;height:100vh;margin:0">
 <div style="text-align:center"><h2 style="color:#f0fdf4;font-weight:600">Connecting to local service…</h2>
-<p>Workspace Console API on port {port} is not reachable yet. Retrying automatically.</p></div></body></html>"""
+<p>Workspace Console API on port {port} is not reachable yet. Retrying automatically.</p>{back}</div></body></html>"""
+
+# On every page but the Console: without it, a World that can't load would leave
+# no way back to a Console that works.
+BACK_HTML = '<p><a href="rafiq://console" style="color:#5eead4">← Console</a></p>'
 
 # Shown instead of the dashboard when the daemon on the port is running older
 # code than this window. Deliberately not auto-retried: only quitting the widget
 # changes it, and a page that silently swaps itself out when that happens would
 # hide the one action the user has to take.
-STALE_HTML = """<html><body style="background:#061a14;color:#7fbaa1;font-family:Segoe UI,sans-serif;
+STALE_HTML = """<html><title>Workspace Console</title><body style="background:#061a14;color:#7fbaa1;font-family:Segoe UI,sans-serif;
 display:flex;align-items:center;justify-content:center;height:100vh;margin:0">
 <div style="text-align:center;max-width:520px"><h2 style="color:#f0fdf4;font-weight:600">Service restart required</h2>
 <p style="line-height:1.5">The background service running on port {port} predates the current Workspace Console
@@ -161,13 +172,6 @@ def restart_stale_daemon(port):
     return server_alive(port, timeout=0.3)
 
 
-def open_world_window():
-    """Starts Rafiq World as its own process. It cannot be a view in here: 3D
-    needs the GPU compositing this process turns off, and Chromium's flags
-    apply to a whole process. A second click just raises the open window."""
-    QProcess.startDetached(sys.executable, [str(Path(__file__).with_name("world_window.py"))])
-
-
 class _MissionControlPage(QWebEnginePage):
     def __init__(self, window, parent=None):
         super().__init__(parent)
@@ -180,76 +184,140 @@ class _MissionControlPage(QWebEnginePage):
         if url.scheme() in ("rafiq", "baymax") and url.host() == "restart":
             QTimer.singleShot(0, self._window.restart_daemon_and_reload)
             return False
-        if url.scheme() == "rafiq" and url.host() == "world":
-            QTimer.singleShot(0, open_world_window)
+        if url.scheme() == "rafiq" and url.host() in PAGE_PATHS:
+            name = url.host()
+            QTimer.singleShot(0, lambda: self._window.show_page(name))
             return False
         return super().acceptNavigationRequest(url, nav_type, is_main_frame)
 
 
+class PageView(QWebEngineView):
+    """One page of the window, which keeps trying until the service answers."""
+
+    def __init__(self, window, port, path):
+        super().__init__(window)
+        self._port = port
+        self._url = QUrl(f"http://127.0.0.1:{port}{path}")
+        self.setPage(_MissionControlPage(window, self))
+        self.page().setBackgroundColor(QColor(NIGHT))
+        self._retry = QTimer(self)
+        self._retry.setInterval(3000)
+        self._retry.timeout.connect(self._try_again)
+        self._is_placeholder = False
+        self.loadStarted.connect(self._paint_backing)
+        # Not loadFinished: it also says "failed" when a rafiq:// link is turned
+        # down, and each click on one replaced the page with "Connecting...".
+        self.page().loadingChanged.connect(self._on_loading_changed)
+
+    def _paint_backing(self):
+        # Qt draws the page on a surface of its own. For the moment after a
+        # resize when Chromium has no picture yet, that surface is what shows,
+        # and it is black unless told otherwise; the page's own background
+        # colour doesn't reach it.
+        for surface in self.findChildren(QQuickWidget):
+            surface.setClearColor(QColor(NIGHT))
+
+    def open(self):
+        self._is_placeholder = False
+        self.load(self._url)
+
+    def _try_again(self):
+        # Starting over would cut off a page that is only slow, every time.
+        if not self.page().isLoading():
+            self.open()
+
+    def show_stale(self):
+        self._show_placeholder(STALE_HTML)
+
+    def show_offline(self):
+        self._show_placeholder(OFFLINE_HTML)
+
+    def _show_placeholder(self, html):
+        self._is_placeholder = True
+        back = "" if self._url.path() == PAGE_PATHS["console"] else BACK_HTML
+        self.setHtml(html.format(port=self._port, back=back), self._url)
+
+    def _on_loading_changed(self, info):
+        self._paint_backing()
+        if info.status() == QWebEngineLoadingInfo.LoadStatus.LoadFailedStatus:
+            self.show_offline()
+            self._retry.start()
+        elif info.status() == QWebEngineLoadingInfo.LoadStatus.LoadSucceededStatus and not self._is_placeholder:
+            # Only for the real page: the placeholder loads fine as well, and
+            # used to end the retrying it promises.
+            self._retry.stop()
+
+
 class MissionControlWindow(QMainWindow):
-    # What world_window.py changes for its own window.
-    PAGE_PATH = "/"
-    APP_ID = MISSION_CONTROL_APP_ID
+    """The Workspace Console and Rafiq World, one shown at a time. Both stay
+    loaded, so going back and forth keeps the scroll position and the camera;
+    the hidden World sees that it is hidden and stops drawing."""
+
     TITLE = "Workspace Console"
-    SETTINGS_NAME = "MissionControl"
-    SCRIPT_PATH = Path(__file__).resolve()
 
     def __init__(self, port, stale=False):
         super().__init__()
         self.port = port
-        self.url = QUrl(f"http://127.0.0.1:{port}{self.PAGE_PATH}")
         self.setWindowTitle(self.TITLE)
         self.setMinimumSize(900, 600)
+        self.setStyleSheet(f"QMainWindow {{ background: {NIGHT}; }}")
 
-        self.view = QWebEngineView(self)
-        self.view.setPage(_MissionControlPage(self, self.view))
-        self.view.page().setBackgroundColor(Qt.black)
-        self.view.titleChanged.connect(self.setWindowTitle)
-        self.view.loadFinished.connect(self._on_load_finished)
-        self.setCentralWidget(self.view)
-        self.setStyleSheet("QMainWindow { background: #061a14; }")
+        self._stack = QStackedWidget(self)
+        self.setCentralWidget(self._stack)
+        self._views = {}
+        console = self._add_page("console")
+        if stale:
+            console.show_stale()
+        else:
+            console.open()
 
-        self._settings = QSettings("Rafiq", self.SETTINGS_NAME)
+        self._settings = QSettings("Rafiq", "MissionControl")
         geo = self._settings.value("geometry")
         if geo is None or not self.restoreGeometry(geo):
             self.resize(1280, 820)
+        self._apply_taskbar_identity()
 
-        self._retry = QTimer(self)
-        self._retry.setInterval(3000)
-        self._retry.timeout.connect(self.view.reload)
-        if stale:
-            self.view.setHtml(STALE_HTML.format(port=port), self.url)
-        else:
-            self.view.load(self.url)
+    def _add_page(self, name):
+        view = PageView(self, self.port, PAGE_PATHS[name])
+        view.titleChanged.connect(lambda _: self._show_title())
+        self._views[name] = view
+        self._stack.addWidget(view)
+        return view
 
+    def _show_title(self):
+        self.setWindowTitle(self._stack.currentWidget().title() or self.TITLE)
+
+    def show_page(self, name):
+        # The World is loaded the first time it is asked for: its graphics
+        # memory is wasted on whoever only came for the Console.
+        view = self._views.get(name)
+        if view is None:
+            view = self._add_page(name)
+            view.open()
+        self._stack.setCurrentWidget(view)
+        self._show_title()
+        # Or the page doesn't get the keyboard until it is clicked.
+        view.setFocus()
+
+    def _apply_taskbar_identity(self):
         apply_window_taskbar_identity(
             self,
-            app_id=self.APP_ID,
-            script_path=self.SCRIPT_PATH,
+            app_id=MISSION_CONTROL_APP_ID,
+            script_path=Path(__file__).resolve(),
             display_name=self.TITLE,
         )
 
     def showEvent(self, event):
         super().showEvent(event)
-        apply_window_taskbar_identity(
-            self,
-            app_id=self.APP_ID,
-            script_path=self.SCRIPT_PATH,
-            display_name=self.TITLE,
-        )
+        self._apply_taskbar_identity()
 
     def restart_daemon_and_reload(self):
-        self.view.setHtml(OFFLINE_HTML.format(port=self.port), self.url)
+        for view in self._views.values():
+            view.show_offline()
         QApplication.processEvents()
         restart_stale_daemon(self.port)
-        self.view.load(self.url)
-
-    def _on_load_finished(self, ok):
-        if ok:
-            self._retry.stop()
-        else:
-            self.view.setHtml(OFFLINE_HTML.format(port=self.port), self.url)
-            self._retry.start()
+        for view in self._views.values():
+            view.open()
 
     def bring_to_front(self):
         if self.isMinimized():
@@ -263,26 +331,26 @@ class MissionControlWindow(QMainWindow):
         super().closeEvent(event)
 
 
-def main(window_class=MissionControlWindow, instance_key=INSTANCE_KEY):
+def main():
     # Own taskbar identity (otherwise Windows groups it under python.exe)
-    set_process_app_id(window_class.APP_ID)
+    set_process_app_id(MISSION_CONTROL_APP_ID)
 
     QApplication.setAttribute(Qt.AA_ShareOpenGLContexts)
     app = QApplication(sys.argv)
-    app.setApplicationName(window_class.TITLE)
+    app.setApplicationName(MissionControlWindow.TITLE)
 
     # Single instance: ask an existing window to come forward, then exit
     probe = QLocalSocket()
-    probe.connectToServer(instance_key)
+    probe.connectToServer(INSTANCE_KEY)
     if probe.waitForConnected(300):
         probe.write(b"show")
         probe.waitForBytesWritten(300)
         probe.disconnectFromServer()
         return 0
 
-    QLocalServer.removeServer(instance_key)
+    QLocalServer.removeServer(INSTANCE_KEY)
     instance_server = QLocalServer()
-    instance_server.listen(instance_key)
+    instance_server.listen(INSTANCE_KEY)
 
     try:
         app.setWindowIcon(make_rafiq_icon())
@@ -293,7 +361,7 @@ def main(window_class=MissionControlWindow, instance_key=INSTANCE_KEY):
     port = get_port()
     ensure_server(port)
 
-    window = window_class(port, stale=server_is_stale(port))
+    window = MissionControlWindow(port, stale=server_is_stale(port))
     instance_server.newConnection.connect(
         lambda: (instance_server.nextPendingConnection(), window.bring_to_front())
     )

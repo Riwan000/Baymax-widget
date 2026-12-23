@@ -1,4 +1,5 @@
-#panel { position: fixed; right: 0; top: 0; bottom: 0; width: 310px; overflow-y: auto; overflow-anchor: none; scrollbar-gutter: stable; color-scheme: dark; padding: 16px 14px; background: rgba(6, 26, 20, .97); border-left: 1px solid var(--line); }
+/* Opaque: the browser smooths text less sharply on a see-through background. */
+#panel { position: fixed; right: 0; top: 0; bottom: 0; width: 310px; overflow-y: auto; overflow-anchor: none; scrollbar-gutter: stable; color-scheme: dark; padding: 16px 14px; background: #061a14; border-left: 1px solid var(--line); }
 #panel h2 { margin: 0 0 10px; font-size: 14px; font-weight: 650; }
 #panel ul { list-style: none; margin: 0; padding: 0; }
 #panel .empty { color: var(--dim); }
@@ -11,10 +12,10 @@
 #panel .agent.blocked { border-color: var(--red); }
 #panel .head { display: flex; align-items: baseline; gap: 8px; padding: 6px 8px; }
 #panel .host { flex: 1; min-width: 0; }
-#panel .state { font-size: 12px; font-weight: 600; white-space: nowrap; }
+#panel .state { font-size: 13px; font-weight: 600; white-space: nowrap; }
 #panel .dot { flex: none; display: inline-block; width: 9px; height: 9px; border-radius: 50%; }
 #panel .body { padding: 2px 10px 10px; }
-#panel .facts, #panel .note { margin: 6px 0; font-size: 12px; color: var(--dim); }
+#panel .facts, #panel .note { margin: 6px 0; font-size: 13px; color: var(--dim); }
 #panel .note:empty { display: none; }
 #panel .legend { margin-top: 18px; color: var(--dim); font-size: 12px; }
 #panel .legend summary { cursor: pointer; }

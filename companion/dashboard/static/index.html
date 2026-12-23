@@ -44,13 +44,13 @@
   .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--red); }
   .dot.on { background: var(--mal); }
   .ico { width: 14px; height: 14px; stroke: currentColor; fill: none; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; flex: none; vertical-align: -2px; }
-  nav { display: flex; gap: 6px; padding: 14px 22px 0; }
-  nav button { display: inline-flex; align-items: center; gap: 7px; color: var(--muted-strong); padding: 8px 14px; font-weight: 500;
+  nav { display: flex; flex-wrap: wrap; gap: 6px; padding: 14px 22px 0; }
+  nav button, nav a { text-decoration: none; white-space: nowrap; display: inline-flex; align-items: center; gap: 7px; color: var(--muted-strong); padding: 8px 14px; font-weight: 500;
     border-radius: 6px 6px 0 0; cursor: pointer; font: inherit;
     background: var(--glass-tab);
     border: 1px solid var(--glass-line); border-bottom: 1px solid transparent;
     transition: background-color .15s, color .15s, border-color .15s; }
-  nav button:hover { color: var(--text); background-color: var(--glass-card); }
+  nav button:hover, nav a:hover { color: var(--text); background-color: var(--glass-card); }
   nav button.active { color: var(--text); background: var(--glass-card); border-bottom-color: transparent; }
   main { padding: 0 22px 30px; }
   .view { display: none; background: rgba(8, 51, 41, .38); border: 1px solid var(--glass-line); border-radius: 0 8px 8px 8px; padding: 18px; }
@@ -145,8 +145,7 @@
     <h1>Workspace Console</h1>
     <div class="sub" id="clock">—</div>
   </div>
-  <a class="btn ghost" id="openWorld" href="rafiq://world" style="margin-left:auto;text-decoration:none">Open World</a>
-  <div class="live"><span class="dot" id="liveDot"></span><span id="liveText">Connecting…</span></div>
+  <div class="live" style="margin-left:auto"><span class="dot" id="liveDot"></span><span id="liveText">Connecting…</span></div>
 </header>
 
 <nav>
@@ -156,6 +155,7 @@
   <button data-view="pos"><svg class="ico" viewBox="0 0 24 24"><path d="M12 2L2 7l10 5 10-5-10-5z"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>Personal OS <span id="posBadge"></span></button>
   <button data-view="brain"><svg class="ico" viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg>Knowledge Base</button>
   <button data-view="system"><svg class="ico" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><line x1="9" y1="1" x2="9" y2="4"/><line x1="15" y1="1" x2="15" y2="4"/><line x1="9" y1="20" x2="9" y2="23"/><line x1="15" y1="20" x2="15" y2="23"/><line x1="20" y1="9" x2="23" y2="9"/><line x1="20" y1="14" x2="23" y2="14"/><line x1="1" y1="9" x2="4" y2="9"/><line x1="1" y1="14" x2="4" y2="14"/></svg>System &amp; Network</button>
+  <a id="openWorld" href="rafiq://world"><svg class="ico" viewBox="0 0 24 24"><path d="M12 2l9 5v10l-9 5-9-5V7z"/><polyline points="3 7 12 12 21 7"/><line x1="12" y1="12" x2="12" y2="22"/></svg>World</a>
 </nav>
 
 <main>
@@ -1022,7 +1022,7 @@ async function savePosReview() {
 $("fatigueScale").innerHTML = Array.from({ length: 10 }, (_, i) => `<button onclick="setFatigue(${i + 1})">${i + 1}</button>`).join("");
 // "rafiq://" only means something inside the desktop window; a plain browser
 // opens the page itself.
-if (!/QtWebEngine/.test(navigator.userAgent)) { $("openWorld").href = "/world"; $("openWorld").target = "_blank"; }
+if (!/QtWebEngine/.test(navigator.userAgent)) $("openWorld").href = "/world";
 setInterval(tickTimers, 1000);  // tick running timers in place between snapshots
 setInterval(loadHealth, 60000);
 setInterval(loadTodos, 30000);  // picks up tasks added from the widget, hotkey or Telegram

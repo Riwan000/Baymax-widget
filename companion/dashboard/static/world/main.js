@@ -128,6 +128,9 @@ function start(renderer) {
 
   function resize() {
     screen.resize(view.clientWidth, view.clientHeight);
+    // Resizing wipes the canvas black, so the next frame has to be drawn even if
+    // the frame rate cap would skip it.
+    lastFrame = 0;
     frameWorld(true);
     wake();
   }
@@ -249,6 +252,10 @@ function start(renderer) {
   if (view.clientWidth < PANEL_MIN_WINDOW) showPanel(false);
   poll();
 }
+
+// "rafiq://" only means something inside the desktop window. Out here, because
+// the way back has to work without 3D graphics too.
+if (!/QtWebEngine/.test(navigator.userAgent)) $("back").href = "/";
 
 let renderer = null;
 try {

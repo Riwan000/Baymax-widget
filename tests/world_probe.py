@@ -20,7 +20,7 @@ import time
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from companion.dashboard import world_window  # noqa: E402 - sets the Chromium flags first
+from companion.dashboard import app_window  # noqa: E402 - sets the Chromium flags first
 
 from PySide6.QtCore import QTimer, QUrl  # noqa: E402
 from PySide6.QtWebEngineCore import QWebEnginePage  # noqa: E402
@@ -141,7 +141,7 @@ def main():
     page = _Page(view)
     view.setPage(page)
     view.resize(1280, 820)
-    view.load(QUrl(f"http://127.0.0.1:{PORT}{world_window.WorldWindow.PAGE_PATH}"))
+    view.load(QUrl(f"http://127.0.0.1:{PORT}{app_window.PAGE_PATHS['world']}"))
     view.show()
     view.activateWindow()
     result = {}

@@ -5,26 +5,27 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #061a14; col
 #view, #labels { position: fixed; inset: 0; }
 #view canvas { display: block; width: 100%; height: 100%; cursor: grab; touch-action: none; }
 #labels { pointer-events: none; overflow: hidden; }
-.label { position: absolute; left: 0; top: 0; white-space: nowrap; text-align: center; opacity: 0; transition: opacity .2s; text-shadow: 0 1px 3px #03110c, 0 0 6px #03110c; }
-.label.shown { opacity: .8; }
-.label .name { font-size: 12px; }
+/* Dimmed by colour, never by opacity: see-through text loses its thin strokes. */
+.label { position: absolute; left: 0; top: 0; white-space: nowrap; text-align: center; color: #cfe3da; opacity: 0; transition: opacity .2s; text-shadow: 0 1px 3px #03110c, 0 0 6px #03110c; }
+.label.shown { opacity: 1; }
+.label .name { font-size: 13px; }
 .label .chip, .label .detail { display: none; }
 .label .more { margin-left: 7px; font-size: 12px; font-weight: 600; color: var(--dim); }
-.label.full { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 4px 9px; }
-.label.full.shown { opacity: 1; }
-.label.full .name { font-size: 13px; font-weight: 600; }
+.label.full { color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 4px 9px; }
+.label.full .name { font-size: 14px; font-weight: 600; }
 .label.full .chip { display: inline; margin-left: 7px; font-size: 12px; font-weight: 600; }
-.label.detailed .detail { display: block; font-size: 11.5px; color: var(--dim); }
+.label.detailed .detail { display: block; font-size: 12px; color: var(--dim); }
 .label.blocked { border-color: var(--red); }
 /* Stops short of the panel, and lets drags through between its buttons. */
 header { position: fixed; left: 20px; right: 330px; top: 16px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; pointer-events: none; text-shadow: 0 1px 3px #03110c, 0 0 6px #03110c; }
 h1 { margin: 0; font-size: 16px; font-weight: 650; }
 #summary { color: var(--dim); }
-button { font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 5px 12px; cursor: pointer; }
+button, #back { font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 5px 12px; cursor: pointer; }
 #blocked { color: #fff; background: #b3352c; border-color: transparent; font-weight: 600; }
-header button { pointer-events: auto; }
-button:hover { border-color: #2ee6a6; }
+#back { text-decoration: none; }
+header button, #back { pointer-events: auto; }
+button:hover, #back:hover { border-color: #2ee6a6; }
 button:disabled { opacity: .5; cursor: default; }
-button:focus-visible { outline: 2px solid #2ee6a6; outline-offset: 2px; }
+button:focus-visible, #back:focus-visible { outline: 2px solid #2ee6a6; outline-offset: 2px; }
 #notice { position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%); max-width: 80vw; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 9px 16px; }
 @media (prefers-reduced-motion: reduce) { .label { transition: none; } }

@@ -6,6 +6,9 @@ import { STAGE_NAME, STAGE_NOTE, STATE, TYPE_NAME, formatTokens } from "./palett
 import { byLabelPriority, isActive } from "./state.js";
 
 const MAX_NAME = 26;
+// Kept free around each label.
+const ROOM = { x: 6, y: 2 };
+const wholePixels = value => Math.round(value * devicePixelRatio) / devicePixelRatio;
 const truncate = name => (name.length > MAX_NAME ? `${name.slice(0, MAX_NAME - 1)}…` : name);
 
 function stageText(stage) {
@@ -57,8 +60,8 @@ export function createLabels(container) {
     label.root.classList.toggle("full", full);
     label.root.classList.toggle("detailed", detailed);
     label.root.classList.toggle("blocked", project.state === "permission");
-    label.width = label.root.offsetWidth + 6;
-    label.height = label.root.offsetHeight + 2;
+    label.width = label.root.offsetWidth + ROOM.x;
+    label.height = label.root.offsetHeight + ROOM.y;
   }
 
   function update({ places, heads, hiddenAt, camera, width, height, covered, picked }) {
@@ -100,7 +103,10 @@ export function createLabels(container) {
       label.root.classList.toggle("shown", shown.has(id));
       if (shown.has(id)) {
         const { x, y } = shown.get(id);
-        label.root.style.transform = `translate(-50%, -50%) translate(${x.toFixed(1)}px, ${y.toFixed(1)}px)`;
+        // On whole screen pixels: anywhere between, every letter is smeared.
+        const left = wholePixels(x - (label.width - ROOM.x) / 2);
+        const top = wholePixels(y - (label.height - ROOM.y) / 2);
+        label.root.style.transform = `translate(${left}px, ${top}px)`;
       }
     }
     return shown.size;
