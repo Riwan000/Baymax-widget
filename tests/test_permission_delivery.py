@@ -31,6 +31,23 @@ def make_session(**overrides):
     return status_store.Session(**fields)
 
 
+def test_text_the_hooks_cut_is_recognised(status_dir, monkeypatch):
+    assert pd.HOOK_ALERT_LIMIT_CHARS == ws.MAX_ALERT_FULL_CHARS == ags.MAX_ALERT_FULL_CHARS
+    assert not pd.is_request_text_cut(make_session(alert_full="Bash: ls"))
+    assert not pd.is_request_text_cut(make_session(alert_full="x" * 1999, alert="x…"))
+    assert pd.is_request_text_cut(make_session(alert_full="x" * 2000))
+    assert pd.is_request_text_cut(make_session(alert="only the short form…"))
+
+    # The real Antigravity hook shortens long commands and marks it.
+    monkeypatch.setattr(ags, "_wait_for_perm_response", lambda *a: written.append(status_store.get_sessions()[0]) or "deny")
+    monkeypatch.setattr(ags, "respond", lambda *a: None)
+    written = []
+    path, record = ags.load_or_create("s1", "C:/widget", time.time(), 0)
+    ags._handle_gated_tool(path, record, "s1", "run_command", {"CommandLine": "echo hi " * 40 + "&& del x"})
+    assert "del x" not in written[0].alert_full
+    assert pd.is_request_text_cut(written[0])
+
+
 @pytest.fixture
 def status_dir(tmp_path, monkeypatch):
     directory = tmp_path / "widget-status"

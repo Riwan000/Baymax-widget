@@ -293,6 +293,7 @@ def session_to_dict(s):
         "current_tool": s.current_tool,
         "current_tool_detail": s.current_tool_detail,
         "alert": s.alert_full or s.alert,
+        "alert_cut": permission_delivery.is_request_text_cut(s),
         "prompt_id": permission_delivery.prompt_fingerprint(s) if s.status == "permission" else "",
         # False for a Claude Code prompt no hook is waiting on: the page shows
         # "answer in the terminal" + focus instead of approve/deny.

@@ -71,6 +71,10 @@ _SAFE_TOKEN_RE = re.compile(r"^[a-z0-9]{1,16}$")
 
 FINGERPRINT_CHARS = 16
 
+# MAX_ALERT_FULL_CHARS in both hooks, which cut alertFull there and leave no
+# mark. Repeated because the hooks must not import from here.
+HOOK_ALERT_LIMIT_CHARS = 2000
+
 # Same rule as sanitize_session_id() in both hooks: the ids the hooks write
 # never contain anything else, so a record that does was not written by them.
 _SAFE_SESSION_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,200}$")
@@ -97,6 +101,16 @@ def is_remotely_answerable(session):
     Callers use it to choose between approve/deny buttons and an "answer in
     the terminal" notice."""
     return bool(session is not None and session.status == "permission" and session.perm_request_id)
+
+
+def is_request_text_cut(session):
+    """True if the text shown for this prompt may be only its beginning.
+
+    The rest could be anything ("...long harmless start; rm -rf x"), so a
+    surface should not offer Approve on it. Errs towards True: a command that
+    really ends in "…", or is exactly as long as the limit, counts as cut."""
+    text = str(session.alert_full or session.alert or "")
+    return len(text) >= HOOK_ALERT_LIMIT_CHARS or text.rstrip().endswith("…")
 
 
 def _choices_for(session):

@@ -553,6 +553,41 @@ def test_stale_page_cannot_approve_newer_prompt(test_env):
     assert not list(status_dir.glob("_perm_response_*"))
 
 
+def write_pending(status_dir, session_id, **over):
+    record = {
+        "sessionId": session_id, "tool": "claude", "status": "permission", "project": "widget",
+        "alertChoices": ["allow", "deny"], "permRequestId": "e" * 32,
+        "alertFull": "Bash: ls", "updatedAt": time.time(), **over,
+    }
+    (status_dir / f"{session_id}.json").write_text(json.dumps(record), encoding="utf-8")
+
+
+def test_a_prompt_id_only_answers_its_own_waiting_session(test_env):
+    client = test_env["client"]
+    status_dir = test_env["status_dir"]
+    write_pending(status_dir, "one")
+    write_pending(status_dir, "two")
+    ids = {s["id"]: s["prompt_id"] for s in client.get("/api/sessions").json()}
+    crossed = client.post("/api/sessions/two/permission", json={"decision": "allow", "prompt_id": ids["one"]})
+    assert crossed.status_code == 409
+
+    always = client.post("/api/sessions/one/permission", json={"decision": "always", "prompt_id": ids["one"]})
+    assert always.status_code == 400
+
+    write_pending(status_dir, "one", status="running")
+    late = client.post("/api/sessions/one/permission", json={"decision": "allow", "prompt_id": ids["one"]})
+    assert late.status_code == 409
+    assert not list(status_dir.glob("_perm_response_*"))
+
+
+def test_sessions_say_when_the_request_text_was_cut(test_env):
+    status_dir = test_env["status_dir"]
+    write_pending(status_dir, "whole")
+    write_pending(status_dir, "long", alertFull="Bash: " + "x" * 1994)
+    cut = {s["id"]: s["alert_cut"] for s in test_env["client"].get("/api/sessions").json()}
+    assert cut == {"whole": False, "long": True}
+
+
 @pytest.fixture
 def todo_env(test_env, tmp_path, monkeypatch):
     # The server resolves the manager singleton; point it at the temp DB and a

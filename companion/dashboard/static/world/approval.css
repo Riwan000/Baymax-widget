@@ -1,0 +1,14 @@
+.approval { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.approval[hidden], .approval [hidden] { display: none; }
+.approval-title { font-weight: 600; }
+/* The override keeps every character in the order it is stored and run in.
+   Hebrew or Arabic letters alone, without any control character, are enough to
+   make a browser draw the parts of a command in another order. */
+.approval-text { direction: ltr; unicode-bidi: isolate-override; white-space: pre-wrap; overflow-wrap: anywhere; overflow-y: auto; max-height: min(240px, 40vh); padding: 8px 10px; background: rgba(0, 0, 0, .35); border: 1px solid var(--line); border-radius: 6px; font: 12px/1.5 Consolas, "Cascadia Mono", monospace; text-align: left; user-select: text; }
+.approval-text:focus-visible { outline: 2px solid #2ee6a6; outline-offset: 1px; }
+.approval-actions { display: flex; gap: 8px; }
+.approval-actions button { flex: 1; }
+.approval-actions button:disabled { opacity: .45; cursor: default; border-color: var(--line); }
+.approval-deny { border-color: var(--red); }
+/* Room for two lines, so the usual messages don't resize the card. */
+.approval-status { min-height: 2.8em; line-height: 1.4; color: var(--dim); }
