@@ -9,6 +9,7 @@ import { createPanel } from "./panel.js";
 import { hoursOf } from "./daylight.js";
 import { createEco } from "./eco.js";
 import { createScene } from "./scene.js";
+import { createSharpness } from "./sharpness.js";
 import { cloudsMove, frameRate, summarize } from "./state.js";
 
 const POLL_MS = 2000;
@@ -39,12 +40,22 @@ function createScreen(renderer) {
   const canvas = document.createElement("canvas");
   // willReadFrequently keeps this canvas in ordinary memory, off the GPU.
   const context = canvas.getContext("2d", { alpha: false, willReadFrequently: true });
+  // Both wipe the picture, so a frame has to be drawn straight after.
+  const match = () => {
+    canvas.width = renderer.domElement.width;
+    canvas.height = renderer.domElement.height;
+  };
   return {
     canvas,
     resize(width, height) {
       renderer.setSize(width, height, false);
-      canvas.width = renderer.domElement.width;
-      canvas.height = renderer.domElement.height;
+      match();
+    },
+    // CSS stretches the canvas over the window whatever its size in pixels.
+    sharpen(ratio) {
+      if (ratio === renderer.getPixelRatio()) return;
+      renderer.setPixelRatio(ratio);
+      match();
     },
     // Must run straight after render(), before the browser clears its buffer.
     show: () => context.drawImage(renderer.domElement, 0, 0),
@@ -69,6 +80,8 @@ function start(renderer) {
   let lastFrame = 0;
   let pending = 0;
   let contextLost = false;
+  const sharpness = createSharpness();
+  let fullRatio = PIXEL_RATIO.eco;
   const stats = { frames: 0, polls: 0, labels: 0 };
 
   const wake = () => {
@@ -160,6 +173,8 @@ function start(renderer) {
     }
     const dt = Math.min((time - lastFrame) / 1000, MAX_STEP);
     lastFrame = time;
+    // In the background every frame is late on purpose.
+    screen.sharpen(fullRatio * sharpness.next(dt, turning && visible.focused));
     turning = rig.update(dt);
     const drifting = cloudsMove({
       focused: visible.focused, sinceInput: (time - lastInput) / 1000, calm: motion.matches, eco: eco.isOn(),
@@ -175,7 +190,7 @@ function start(renderer) {
     });
     stats.frames += 1;
     // With nothing moving the loop ends; the next poll or gesture restarts it.
-    if (frameRate({ ...visible, busy: busy || drifting, turning })) wake();
+    if (frameRate({ ...visible, busy: busy || drifting || sharpness.pending(), turning })) wake();
   }
 
   function show(model) {
@@ -266,7 +281,7 @@ function start(renderer) {
       edges.top = Math.max(edges.top, corner.y);
     }
     return {
-      ...stats, eco: eco.isOn(), focused: document.hasFocus(), edges, distance: rig.distance, radius: world.radius, buildings: world.buildings.size, workers: world.workers.count(), crates: world.crates.count(),
+      ...stats, eco: eco.isOn(), pixelRatio: renderer.getPixelRatio(), focused: document.hasFocus(), edges, distance: rig.distance, radius: world.radius, buildings: world.buildings.size, workers: world.workers.count(), crates: world.crates.count(),
       calls: renderer.info.render.calls, triangles: renderer.info.render.triangles,
       geometries: renderer.info.memory.geometries, textures: renderer.info.memory.textures,
       notice: $("notice").hidden ? "" : $("notice").textContent,
@@ -274,7 +289,8 @@ function start(renderer) {
   };
 
   const eco = createEco($("eco"), on => {
-    renderer.setPixelRatio(Math.min(devicePixelRatio, on ? PIXEL_RATIO.eco : PIXEL_RATIO.full));
+    fullRatio = Math.min(devicePixelRatio, on ? PIXEL_RATIO.eco : PIXEL_RATIO.full);
+    screen.sharpen(fullRatio);
     world.setEco(on);
     resize();
   });
