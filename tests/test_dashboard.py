@@ -721,6 +721,8 @@ def _restart_with(monkeypatch, exit_codes, answers_on_launch):
     def probe(port, timeout=0.6):
         return {"source": app_window.SOURCE_HASH} if len(launches) >= answers_on_launch else None
 
+    # The keeper of the Rafiq in use on this PC would take over the restart.
+    monkeypatch.setattr(app_window.widget_control, "keeper_is_running", lambda: False)
     monkeypatch.setattr(app_window, "stop_stale_daemon", lambda port: True)
     monkeypatch.setattr(app_window, "RESTART_WAIT_SECONDS", 0.5)
     monkeypatch.setattr(app_window, "RELAUNCH_DELAY_SECONDS", 0)
