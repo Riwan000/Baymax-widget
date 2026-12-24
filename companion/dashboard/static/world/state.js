@@ -42,9 +42,18 @@ const LABEL_RANK = { permission: 0, editing: 1, running: 1, thinking: 1, done: 2
 export const byLabelPriority = (a, b) =>
   LABEL_RANK[a.state] - LABEL_RANK[b.state] || b.lastUsedAt - a.lastUsedAt;
 
-// Frames per second worth drawing. Null means stop: nothing can be seen.
-export function frameRate({ hidden, focused, busy }) {
+// Frames per second worth drawing. Null means stop: nothing can be seen. Only
+// the camera needs 30 to feel right; the rest of the PC is running the user's
+// projects, so robots and clouds get by on half, and on 5 in the background.
+export function frameRate({ hidden, focused, busy, turning = false }) {
   if (hidden) return null;
-  if (!busy) return 0;
-  return focused ? 30 : 15;
+  if (!busy && !turning) return 0;
+  if (!focused) return 5;
+  return turning ? 30 : 15;
 }
+
+const CLOUD_SECONDS = 10;
+
+// Clouds alone must never keep an unattended World drawing.
+export const cloudsMove = ({ focused, sinceInput, calm, eco }) =>
+  focused && !calm && !eco && sinceInput < CLOUD_SECONDS;

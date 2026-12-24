@@ -276,3 +276,31 @@ def test_label_text_sits_on_whole_pixels():
     source = (WORLD / "labels.js").read_text(encoding="utf-8")
     assert re.search(r"translate\(\$\{left\}px, \$\{top\}px\)", source)
     assert source.count("= wholePixels(") == 2
+
+
+def test_the_world_is_unloaded_after_a_while_out_of_sight_and_the_console_never():
+    lines = in_a_window(
+        "a.UNLOAD_AFTER_MS = 50\n"
+        "window.show()\n"
+        "window.show_page('world')\n"
+        "world, console = window._views['world'], window._views['console']\n"
+        "from PySide6.QtCore import QEventLoop\n"
+        "def wait(ms):\n"
+        "    loop = QEventLoop(); a.QTimer.singleShot(ms, loop.quit); loop.exec()\n"
+        "wait(300)\n"
+        "print(world.page().lifecycleState().name)\n"
+        "window.show_page('console')\n"
+        "wait(20); print(world.page().lifecycleState().name)\n"
+        "wait(500); print(world.page().lifecycleState().name)\n"
+        "window.show_page('world')\n"
+        "wait(300); print(world.page().lifecycleState().name, console.page().lifecycleState().name)\n"
+    )
+    assert lines[:4] == ["Active", "Active", "Discarded", "Active Active"]
+
+
+def test_every_shape_the_page_asks_for_is_there():
+    source = (WORLD / "island.js").read_text(encoding="utf-8")
+    sizes = re.findall(r'\["(\w+)", \d+\]', source)
+    assert sizes == ["small", "medium", "large"]
+    for name in [*(f"island-{size}" for size in sizes), "islets"]:
+        assert (WORLD / f"{name}.glb").read_bytes()[:4] == b"glTF", name

@@ -722,8 +722,9 @@ WORLD_TEST_FILES = {
     "main.js": b"export const placeholder = '__RAFIQ_TOKEN__';",
     "style.css": b"body { margin: 0; }",
     "names.json": b'{"a": 1}',
+    "island.glb": b"glTF\r\n\x00\xff",
 }
-WORLD_ASSET_PATHS = ("/world/main.js", "/world/style.css", "/world/names.json")
+WORLD_ASSET_PATHS = ("/world/main.js", "/world/style.css", "/world/names.json", "/world/island.glb")
 
 
 @pytest.fixture
@@ -794,6 +795,7 @@ def test_world_page_hands_out_the_token_under_a_strict_policy(world_env):
     ("/world/main.js", "text/javascript; charset=utf-8"),
     ("/world/style.css", "text/css; charset=utf-8"),
     ("/world/names.json", "application/json; charset=utf-8"),
+    ("/world/island.glb", "model/gltf-binary"),
 ])
 def test_world_assets_load_without_a_token_and_never_contain_it(world_env, path, content_type):
     r = world_env["anonymous"].get(path)

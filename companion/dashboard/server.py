@@ -21,7 +21,7 @@ request:
 Endpoints:
     GET  /                              Mission Control UI
     GET  /world                         Rafiq World page
-    GET  /world/{name}                  the World's own .js / .css / .json files
+    GET  /world/{name}                  the World's own .js / .css / .json / .glb files
     GET  /api/world                     the World model: projects, workers, totals
     GET  /api/ping                      liveness probe (used by the app window)
     GET  /api/snapshot                  sessions + health in one payload
@@ -87,6 +87,7 @@ WORLD_CONTENT_TYPES = {
     ".js": "text/javascript; charset=utf-8",
     ".css": "text/css; charset=utf-8",
     ".json": "application/json; charset=utf-8",
+    ".glb": "model/gltf-binary",
 }
 
 

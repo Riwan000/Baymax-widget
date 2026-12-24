@@ -69,6 +69,10 @@ from companion.dashboard.icon import (
 INSTANCE_KEY = "rafiq-mission-control"
 # The pages of the window, by the name their rafiq:// links use.
 PAGE_PATHS = {"console": "/", "world": "/world"}
+# How long the World stays loaded out of sight. Its graphics memory is better
+# spent on whatever the user went back to, but a quick look at the Console
+# should not cost a reload.
+UNLOAD_AFTER_MS = 5 * 60 * 1000
 # Both pages' own background, the same as in index.html and world.css.
 NIGHT = "#061a14"
 
@@ -256,6 +260,26 @@ class PageView(QWebEngineView):
         for surface in self.findChildren(QQuickWidget):
             surface.setClearColor(QColor(NIGHT))
 
+    def unload_when_unseen(self, after_ms):
+        """Gives the page's memory back once it has been out of sight this long.
+        Qt loads it again by itself when it is next shown."""
+        self._unload = QTimer(self)
+        self._unload.setSingleShot(True)
+        self._unload.setInterval(after_ms)
+        self._unload.timeout.connect(self._discard)
+        self.page().visibleChanged.connect(self._on_visible_changed)
+
+    def _on_visible_changed(self, is_visible):
+        if is_visible:
+            self._unload.stop()
+        else:
+            self._unload.start()
+
+    def _discard(self):
+        # Chromium refuses to discard a page that can be seen.
+        if not self.page().isVisible():
+            self.page().setLifecycleState(QWebEnginePage.LifecycleState.Discarded)
+
     def open(self):
         self._is_placeholder = False
         self.load(self._url)
@@ -339,6 +363,7 @@ class MissionControlWindow(QMainWindow):
         view = self._views.get(name)
         if view is None:
             view = self._add_page(name)
+            view.unload_when_unseen(UNLOAD_AFTER_MS)
             if self._notice:
                 view.show_notice(self._notice)
             else:

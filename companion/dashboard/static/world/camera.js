@@ -4,8 +4,8 @@ import * as THREE from "./three.module.js";
 import { FACING } from "./layout.js";
 
 const MIN_POLAR = 0.25;
-const MAX_POLAR = 1.35;
-const HOME = { azimuth: FACING, polar: 0.78 };
+const MAX_POLAR = 1.5;
+const HOME = { azimuth: FACING, polar: 1.03 };
 const FOCUS_DISTANCE = 22;
 const MIN_DISTANCE = 12;
 const EASE_PER_SECOND = 4;

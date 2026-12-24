@@ -6,11 +6,15 @@ import { createCamera } from "./camera.js";
 import { createLabels } from "./labels.js";
 import { firstBlocked, sessionToOpen } from "./panel-state.js";
 import { createPanel } from "./panel.js";
+import { hoursOf } from "./daylight.js";
+import { createEco } from "./eco.js";
 import { createScene } from "./scene.js";
-import { frameRate, summarize } from "./state.js";
+import { cloudsMove, frameRate, summarize } from "./state.js";
 
 const POLL_MS = 2000;
-const MAX_STEP = 0.1;
+// A little more than one frame in the background, at 5 fps.
+const MAX_STEP = 0.25;
+const PIXEL_RATIO = { full: 1.5, eco: 1 };
 const PLAZA_CENTER = new THREE.Vector3(0, 0, 0);
 // Below this the panel would leave too little of the world, so it starts hidden.
 const PANEL_MIN_WINDOW = 760;
@@ -51,7 +55,13 @@ function start(renderer) {
   const view = $("view");
   const screen = createScreen(renderer);
   view.append(screen.canvas);
-  const world = createScene(renderer);
+  const world = createScene(renderer, () => wake());
+  let turning = false;
+  // Nobody has touched it yet, so opening it does not set the clouds going.
+  let lastInput = -Infinity;
+  // `rafiqWorldHour` lets tests/world_probe.py look at any time of day.
+  const tellTime = () => world.setTime(window.rafiqWorldHour ?? hoursOf(new Date()));
+  tellTime();
   const labels = createLabels($("labels"));
   let hovered = null;
   let urgent = null;
@@ -71,7 +81,10 @@ function start(renderer) {
     return world.pick(pointer, rig.camera);
   };
   const rig = createCamera(screen.canvas, {
-    onChange: wake,
+    onChange() {
+      turning = true;
+      wake();
+    },
     reducedMotion: () => motion.matches,
     onHover(x, y) {
       const next = pickAt(x, y);
@@ -138,7 +151,7 @@ function start(renderer) {
   function frame(time) {
     pending = 0;
     const visible = { hidden: document.hidden, focused: document.hasFocus() };
-    const rate = frameRate({ ...visible, busy: true });
+    const rate = frameRate({ ...visible, busy: true, turning });
     if (rate === null) return;
     // 2 ms of slack, or a 60 Hz screen rounds 30 fps down to 20.
     if (time - lastFrame < 1000 / rate - 2) {
@@ -147,7 +160,11 @@ function start(renderer) {
     }
     const dt = Math.min((time - lastFrame) / 1000, MAX_STEP);
     lastFrame = time;
-    const moving = rig.update(dt);
+    turning = rig.update(dt);
+    const drifting = cloudsMove({
+      focused: visible.focused, sinceInput: (time - lastInput) / 1000, calm: motion.matches, eco: eco.isOn(),
+    });
+    if (drifting) world.drift(dt);
     const busy = world.animate(time / 1000, dt, motion.matches);
     renderer.render(world.scene, rig.camera);
     // A lost context renders nothing; keep the last good picture instead.
@@ -158,10 +175,11 @@ function start(renderer) {
     });
     stats.frames += 1;
     // With nothing moving the loop ends; the next poll or gesture restarts it.
-    if (frameRate({ ...visible, busy: moving || busy })) wake();
+    if (frameRate({ ...visible, busy: busy || drifting, turning })) wake();
   }
 
   function show(model) {
+    tellTime();
     // Before the scene, so the approvals still work if drawing ever fails.
     panel.update(model);
     urgent = firstBlocked(model.projects);
@@ -221,6 +239,13 @@ function start(renderer) {
   addEventListener("keydown", event => {
     if (event.key === "Escape") overview();
   });
+  // Clouds drift only while someone is here to see them.
+  for (const type of ["pointermove", "pointerdown", "wheel", "keydown"]) {
+    addEventListener(type, () => {
+      lastInput = performance.now();
+      wake();
+    }, { passive: true });
+  }
   addEventListener("resize", resize);
   addEventListener("focus", wake);
   document.addEventListener("visibilitychange", () => {
@@ -241,13 +266,18 @@ function start(renderer) {
       edges.top = Math.max(edges.top, corner.y);
     }
     return {
-      ...stats, edges, distance: rig.distance, radius: world.radius, buildings: world.buildings.size, workers: world.workers.count(), crates: world.crates.count(),
+      ...stats, eco: eco.isOn(), focused: document.hasFocus(), edges, distance: rig.distance, radius: world.radius, buildings: world.buildings.size, workers: world.workers.count(), crates: world.crates.count(),
       calls: renderer.info.render.calls, triangles: renderer.info.render.triangles,
       geometries: renderer.info.memory.geometries, textures: renderer.info.memory.textures,
       notice: $("notice").hidden ? "" : $("notice").textContent,
     };
   };
 
+  const eco = createEco($("eco"), on => {
+    renderer.setPixelRatio(Math.min(devicePixelRatio, on ? PIXEL_RATIO.eco : PIXEL_RATIO.full));
+    world.setEco(on);
+    resize();
+  });
   resize();
   if (view.clientWidth < PANEL_MIN_WINDOW) showPanel(false);
   poll();
@@ -264,7 +294,6 @@ try {
   notice("3D graphics aren't available on this PC. The Workspace Console still lists every session.");
 }
 if (renderer) {
-  renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   start(renderer);
 }

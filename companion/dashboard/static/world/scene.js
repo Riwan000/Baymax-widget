@@ -2,38 +2,34 @@
 import * as THREE from "./three.module.js";
 import { createBuilding } from "./building.js";
 import { createCrates } from "./crates.js";
-import { COLUMN_GAP, FACING, ROW_GAP, slotPlace, worldRadius } from "./layout.js";
+import { createIsland } from "./island.js";
+import { slotPlace, worldRadius } from "./layout.js";
 import { STATE } from "./palette.js";
+import { createSky } from "./sky.js";
 import { diffWorld, isActive } from "./state.js";
 import { createWorkers } from "./workers.js";
 
-const NIGHT = 0x061a14;
 const MAX_BEACONS = 512;
 const LIGHT_EASE = 3;
-// Between the front of one row of yards and the backs of the next.
-const STREET = { z: 7 };
 // The corners of the area where sessions without a project stand.
 const PLAZA = { reach: 4.2, height: 2.6 };
+// In island radii, seen from the default camera: left, right, back, and the rock
+// in front.
+const SHORE = [[-0.92, 0, 0.56], [0.92, 0, -0.56], [-0.52, 0, -0.85], [0.52, -0.42, 0.85]];
+const RIM_LIGHT = 0.7;
+// The sun moves a quarter of a degree a minute. Shadows are the dearest thing
+// here to draw, so they follow it in steps nobody will notice.
+const SHADOW_HOURS = 0.05;
+// Physics in longer steps than this would let crates and robots overshoot.
+const LONGEST_STEP = 0.1;
 const WINDOW_LIGHT = { active: 1.5, idle: 0.35, offline: 0.03 };
 
-const flat = (geometry, color, y) => {
-  const mesh = new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({ color, roughness: 0.95 }));
-  mesh.rotation.x = -Math.PI / 2;
-  mesh.position.y = y;
-  mesh.receiveShadow = true;
-  return mesh;
-};
-
-export function createScene(renderer) {
+// `onChange` runs when something that was still loading has arrived.
+export function createScene(renderer, onChange) {
   const scene = new THREE.Scene();
-  scene.background = new THREE.Color(NIGHT);
-  scene.add(new THREE.HemisphereLight(0xb9f2de, 0x143527, 1.9));
-  const sun = new THREE.DirectionalLight(0xfff0d6, 2.6);
-  sun.castShadow = true;
-  sun.shadow.mapSize.set(2048, 2048);
-  sun.shadow.normalBias = 0.05;
-  scene.add(sun, sun.target);
-  const rim = new THREE.DirectionalLight(0x2ee6a6, 0.7);
+  const sky = createSky(scene);
+  // The night's green edge light. By day the sun would drown it anyway.
+  const rim = new THREE.DirectionalLight(0x2ee6a6, RIM_LIGHT);
   rim.position.set(-12, 8, -14);
   scene.add(rim);
 
@@ -56,52 +52,18 @@ export function createScene(renderer) {
   const plaza = { label: new THREE.Vector3(0, 3.6, 0) };
   let gathering = null;
   let projects = new Map();
-  let island = null;
+  const island = createIsland(scene, () => {
+    renderer.shadowMap.needsUpdate = true;
+    onChange();
+  });
+  let shadowTime = null;
   let radius = 0;
 
   function layIsland(nextRadius) {
-    if (island) {
-      island.traverse(node => {
-        node.geometry?.dispose();
-        node.material?.dispose();
-      });
-      island.removeFromParent();
-    }
     radius = nextRadius;
-    island = new THREE.Group();
-    const ground = new THREE.Mesh(
-      new THREE.CylinderGeometry(radius, radius + 0.8, 1.6, 96),
-      new THREE.MeshStandardMaterial({ color: 0x0c2a20, roughness: 1 }),
-    );
-    ground.position.y = -0.8;
-    ground.receiveShadow = true;
-    island.add(ground, flat(new THREE.CircleGeometry(4.4, 48), 0x123b2d, 0.02));
-    const edge = flat(new THREE.RingGeometry(4.4, 4.55, 64), 0x2ee6a6, 0.03);
-    edge.material.emissive.set(0x2ee6a6);
-    edge.material.emissiveIntensity = 0.5;
-    island.add(edge);
-    // Streets between the blocks, each as long as the island is wide there.
-    const streets = new THREE.Group();
-    streets.rotation.y = FACING;
-    const street = (offset, width, alongX) => {
-      const length = 2 * Math.sqrt(Math.max(0, (radius - 1) ** 2 - offset ** 2));
-      if (!length) return;
-      const strip = flat(new THREE.PlaneGeometry(alongX ? length : width, alongX ? width : length), 0x143a2d, alongX ? 0.012 : 0.01);
-      strip.position[alongX ? "z" : "x"] = offset;
-      streets.add(strip);
-    };
-    const blocks = Math.ceil(radius / COLUMN_GAP);
-    for (let i = -blocks; i <= blocks; i++) {
-      street(i * ROW_GAP + STREET.z, 1.7, true);
-      street(i * COLUMN_GAP + COLUMN_GAP / 2, 0.8, false);
-    }
-    island.add(streets);
-    scene.add(island);
-
-    const reach = radius + 6;
-    Object.assign(sun.shadow.camera, { left: -reach, right: reach, top: reach, bottom: -reach, near: 1, far: reach * 4 });
-    sun.shadow.camera.updateProjectionMatrix();
-    sun.position.set(reach * 0.7, reach * 1.3, reach * 0.8);
+    island.resize(radius);
+    sky.fit(radius);
+    renderer.shadowMap.needsUpdate = true;
   }
   layIsland(worldRadius([]));
 
@@ -133,9 +95,24 @@ export function createScene(renderer) {
     return rebuilt || hadGathering !== Boolean(gathering);
   }
 
-  // The corners of every plot, for the camera to keep in view.
+  // Costs next to nothing, so it may be called on every poll.
+  function setTime(hours) {
+    const now = sky.setTime(hours);
+    rim.intensity = RIM_LIGHT * (now.isDay ? 0 : 1);
+    if (shadowTime !== null && Math.abs(hours - shadowTime) < SHADOW_HOURS) return;
+    shadowTime = hours;
+    renderer.shadowMap.needsUpdate = true;
+  }
+
+  function setEco(on) {
+    sky.setEco(on);
+    renderer.shadowMap.needsUpdate = true;
+  }
+
+  // What the camera keeps in view: the corners of every plot, and enough of the
+  // shore and the rock below it to see that the island floats.
   function landmarks() {
-    const points = [];
+    const points = SHORE.map(([x, y, z]) => new THREE.Vector3(x, y, z).multiplyScalar(radius));
     for (const { bounds } of buildings.values()) {
       for (const x of [bounds.min.x, bounds.max.x]) {
         for (const z of [bounds.min.z, bounds.max.z]) {
@@ -160,10 +137,13 @@ export function createScene(renderer) {
 
   // Returns true while something still has to move.
   function animate(time, dt, calm) {
-    let busy = workers.animate(dt, calm);
-    const drops = crates.animate(dt, calm);
-    if (drops.busy) busy = true;
-    if (drops.landed) renderer.shadowMap.needsUpdate = true;
+    let busy = false;
+    for (let left = dt; left > 0; left -= LONGEST_STEP) {
+      const step = Math.min(left, LONGEST_STEP);
+      const drops = crates.animate(step, calm);
+      busy = workers.animate(step, calm) || drops.busy;
+      if (drops.landed) renderer.shadowMap.needsUpdate = true;
+    }
     let index = 0;
     for (const [id, project] of projects) {
       const building = buildings.get(id);
@@ -214,7 +194,8 @@ export function createScene(renderer) {
   }
 
   return {
-    scene, buildings, workers, crates, labelled, apply, landmarks, animate, pick,
+    scene, buildings, workers, crates, labelled, apply, landmarks, animate, pick, setTime, setEco,
+    drift: sky.drift,
     get projects() { return projects; },
     get radius() { return radius; },
   };

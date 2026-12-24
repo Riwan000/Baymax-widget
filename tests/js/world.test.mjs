@@ -9,7 +9,7 @@ import {
   COLUMN_GAP, ROW_GAP, placeLabels, slotPlace, worldRadius,
 } from "../../companion/dashboard/static/world/layout.js";
 import {
-  byLabelPriority, diffWorld, frameRate, summarize,
+  byLabelPriority, cloudsMove, diffWorld, frameRate, summarize,
 } from "../../companion/dashboard/static/world/state.js";
 
 const project = (id, over = {}) => ({
@@ -98,9 +98,19 @@ test("labels keep off the workers unless there is nowhere else", () => {
 
 test("drawing slows down unfocused and stops when hidden", () => {
   assert.equal(frameRate({ hidden: true, focused: true, busy: true }), null);
-  assert.equal(frameRate({ hidden: false, focused: true, busy: true }), 30);
-  assert.equal(frameRate({ hidden: false, focused: false, busy: true }), 15);
+  assert.equal(frameRate({ hidden: false, focused: true, busy: true }), 15);
+  assert.equal(frameRate({ hidden: false, focused: true, busy: false, turning: true }), 30);
+  assert.equal(frameRate({ hidden: false, focused: false, busy: true }), 5);
+  assert.equal(frameRate({ hidden: false, focused: false, busy: true, turning: true }), 5);
   assert.equal(frameRate({ hidden: false, focused: true, busy: false }), 0);
+});
+
+test("clouds stop when nobody is there, so an unattended world stops drawing", () => {
+  const here = { focused: true, sinceInput: 1, calm: false, eco: false };
+  assert.equal(cloudsMove(here), true);
+  for (const change of [{ focused: false }, { sinceInput: 11 }, { calm: true }, { eco: true }]) {
+    assert.equal(cloudsMove({ ...here, ...change }), false, JSON.stringify(change));
+  }
 });
 
 const crew = states => states.map((state, i) => ({ id: `s${i}`, state, startedAt: i }));
