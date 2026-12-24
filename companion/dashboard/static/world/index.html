@@ -8,6 +8,7 @@
 <link rel="stylesheet" href="/world/world.css">
 <link rel="stylesheet" href="/world/panel.css">
 <link rel="stylesheet" href="/world/approval.css">
+<link rel="stylesheet" href="/world/card.css">
 <script type="module" src="/world/main.js"></script>
 </head>
 <body>
@@ -22,6 +23,8 @@
   <button id="eco" type="button" aria-pressed="false" title="Uses less power: no clouds, no shadows, fewer pixels. Turns on by itself on battery.">Eco: off</button>
   <button id="toggle" type="button" aria-controls="panel" aria-expanded="true">Hide agents</button>
 </header>
+<section id="card" aria-label="Project" hidden></section>
+<div id="cheers" role="status"></div>
 <aside id="panel" aria-label="Agents"></aside>
 <div id="notice" role="status" hidden></div>
 </body>

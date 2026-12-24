@@ -155,12 +155,16 @@ def main():
     parser.add_argument("--hour", type=float, help="show this time of day, such as 18.5")
     parser.add_argument("--port", type=int, default=PORT, help="another one lets several run at once")
     parser.add_argument("--script", default="", help="JavaScript to run before measuring")
+    parser.add_argument("--celebrate", type=int, default=0, help="take the first projects to their next stage")
     parser.add_argument("--memory", action="store_true", help="also measure RAM and graphics memory")
     parser.add_argument("--real", action="store_true", help="show this PC's projects instead")
     args = parser.parse_args()
 
-    # Never the real slot file: looking at the world must not rearrange it.
-    world_sources.STATE_PATH = Path(tempfile.mkdtemp()) / "world_state.json"
+    # Never the real files: looking at the world must not rearrange it, or use
+    # up a celebration the user has yet to see.
+    state_dir = Path(tempfile.mkdtemp())
+    world_sources.STATE_PATH = state_dir / "world_state.json"
+    world_sources.SEEN_PATH = state_dir / "world_seen.json"
     if not args.real:
         model = fake_world(args.projects, args.live, args.stage)
         world_sources.get_world = lambda: model
@@ -208,6 +212,9 @@ def main():
             page.runJavaScript(f"window.rafiqWorldHour = {args.hour}")
         if args.script:
             page.runJavaScript(args.script)
+        for project in [] if args.real else model["projects"][:args.celebrate]:
+            stage = min(9, project["stage"]["id"] + 1)
+            project["stage"] = {**world_model.pick_stage(stage, None), "source": "harness"}
         QTimer.singleShot(2500 if args.script or args.hour is not None else 0, begin)
 
     QTimer.singleShot(SETTLE_MS, settled)

@@ -23,6 +23,8 @@ Endpoints:
     GET  /world                         Rafiq World page
     GET  /world/{name}                  the World's own .js / .css / .json / .glb files
     GET  /api/world                     the World model: projects, workers, totals
+    POST /api/world/open                {"project": id, "where": "folder" | "terminal"}
+    POST /api/world/seen                {"stages": {id: 1-9}}, the stages the user was shown
     GET  /api/ping                      liveness probe (used by the app window)
     GET  /api/snapshot                  sessions + health in one payload
     GET  /api/events                    Server-Sent Events stream of snapshots (1s)
@@ -53,6 +55,7 @@ import socket
 import sys
 import threading
 import time
+from typing import Annotated, Literal
 from urllib.parse import parse_qs
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -66,7 +69,7 @@ from pydantic import BaseModel, Field
 import permission_delivery
 import status_store
 import widget_control
-from companion import personal_os, personal_os_llm, world_sources
+from companion import personal_os, personal_os_llm, project_opener, world_sources
 from companion.brain import knowledge, memory
 from companion.dashboard import DEFAULT_PORT
 from companion.dashboard.icon import HEAD_FACE_PATH
@@ -192,6 +195,11 @@ WORLD_ASSET_HEADERS = {
 }
 
 
+# World project ids are built from paths, which can be long.
+WORLD_ID_MAX_CHARS = 4096
+WORLD_SEEN_MAX_ENTRIES = 2000
+
+
 class PowerIn(BaseModel):
     on: bool
 
@@ -282,6 +290,19 @@ class PosOutputIn(BaseModel):
     output: str = Field(default="", max_length=300)
     outcome: str = Field(default="", max_length=300)
     impact: str = Field(default="", max_length=300)
+
+
+class WorldOpenIn(BaseModel):
+    project: str = Field(min_length=1, max_length=WORLD_ID_MAX_CHARS)
+    where: Literal["folder", "terminal"]
+
+
+class WorldSeenIn(BaseModel):
+    # Strict, because pydantic otherwise reads true and "1" as stage 1.
+    stages: dict[
+        Annotated[str, Field(max_length=WORLD_ID_MAX_CHARS)],
+        Annotated[int, Field(strict=True, ge=1, le=9)],
+    ] = Field(max_length=WORLD_SEEN_MAX_ENTRIES)
 
 
 class PosHandoffDraftIn(BaseModel):
@@ -566,6 +587,27 @@ def create_app(port=None, token=None):
     @app.get("/api/world")
     def world():
         return world_sources.get_world()
+
+    @app.post("/api/world/open")
+    def open_world_project(body: WorldOpenIn):
+        # The id only picks one of the World's own projects. What gets opened
+        # is the folder the server found for it, never the client's text.
+        root = world_sources.find_project_root(body.project)
+        if root is None or not project_opener.is_openable(root):
+            raise HTTPException(404, "project not found")
+        if body.where == "folder":
+            opened = project_opener.open_folder(root)
+        else:
+            opened = project_opener.open_terminal(root)
+        if not opened:
+            raise HTTPException(502, f"could not open the {body.where}")
+        return {"ok": True}
+
+    @app.post("/api/world/seen")
+    def record_world_stages(body: WorldSeenIn):
+        if not world_sources.record_seen_stages(body.stages):
+            raise HTTPException(503, "could not save the seen stages")
+        return {"ok": True}
 
     @app.get("/api/ping")
     def ping():

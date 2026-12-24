@@ -4,6 +4,7 @@ import base64
 import csv
 from datetime import datetime, timezone
 import json
+import tempfile
 import time
 import pytest
 from fastapi.testclient import TestClient
@@ -896,6 +897,158 @@ def test_world_exemption_covers_only_reads(world_env):
             assert world_env["anonymous"].request(method, path).status_code == 401, (method, path)
         assert world_env["client"].post(path).status_code == 405
     assert world_env["anonymous"].post("/world").status_code == 405
+
+
+# --- Rafiq World: opening a project and remembering seen stages --------------
+
+WORLD_POSTS = (
+    ("/api/world/open", {"project": "x", "where": "folder"}),
+    ("/api/world/seen", {"stages": {"x": 1}}),
+)
+
+
+@pytest.fixture
+def world_projects(test_env, tmp_path, monkeypatch):
+    """The real World model over two made-up folders, with launches recorded."""
+    import opencode_sessions
+    import recent_projects
+    from companion import personal_os, project_opener
+
+    sources = server_module.world_sources
+    folders = {name: tmp_path / "code" / name for name in ("shop & co", "hidden")}
+    for path in folders.values():
+        path.mkdir(parents=True)
+    monkeypatch.setattr(sources, "CONFIG_PATH", tmp_path / "world.json")
+    monkeypatch.setattr(sources, "STATE_PATH", tmp_path / "world_state.json")
+    monkeypatch.setattr(sources, "SEEN_PATH", tmp_path / "world_seen.json")
+    (tmp_path / "world.json").write_text(
+        json.dumps({"hideProjects": [str(folders["hidden"])]}), encoding="utf-8"
+    )
+    monkeypatch.setattr(recent_projects, "discover_recent_projects", lambda limit=5: [
+        {"path": str(p), "name": p.name, "modified_at": 1.0} for p in folders.values()
+    ])
+    monkeypatch.setattr(personal_os, "list_projects", lambda: [])
+    monkeypatch.setattr(opencode_sessions, "query_token_totals", lambda: [])
+    # pytest's own folders live in the real temp folder, which is not a project.
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path / "temp"))
+    sources.reset_caches()
+
+    opened = []
+    monkeypatch.setattr(project_opener.os, "startfile", lambda *a: opened.append(("folder", a)))
+    monkeypatch.setattr(
+        project_opener.subprocess, "Popen", lambda *a, **k: opened.append(("terminal", a))
+    )
+    yield {
+        "client": test_env["client"],
+        "anonymous": TestClient(test_env["app"], base_url=BASE_URL),
+        "folders": folders, "opened": opened, "seen_path": tmp_path / "world_seen.json",
+        "id": folders["shop & co"].as_posix().lower(),
+        "hidden_id": folders["hidden"].as_posix().lower(),
+    }
+    sources.reset_caches()
+
+
+@pytest.mark.parametrize("path, body", WORLD_POSTS)
+def test_world_posts_have_the_same_guards_as_the_others(world_projects, path, body):
+    client, anonymous = world_projects["client"], world_projects["anonymous"]
+    if "project" in body:
+        body = {**body, "project": world_projects["id"]}
+    else:
+        body = {"stages": {world_projects["id"]: 1}}
+    assert anonymous.post(path, json=body).status_code == 401
+    assert anonymous.post(path, json=body, headers={"X-Rafiq-Token": "nope"}).status_code == 401
+    assert anonymous.post(f"{path}?token={TEST_TOKEN}", json=body).status_code == 401
+    for origin in ("http://evil.example", "null"):
+        assert client.post(path, json=body, headers={"Origin": origin}).status_code == 403
+    assert client.post(path, json=body, headers={"Host": "evil.example"}).status_code == 403
+    assert client.get(path).status_code == 405
+    assert world_projects["opened"] == []
+    assert not world_projects["seen_path"].exists()
+    assert client.post(path, json=body, headers={"Origin": BASE_URL}).status_code == 200
+
+
+def test_world_open_starts_the_right_thing_once(world_projects):
+    client, opened = world_projects["client"], world_projects["opened"]
+    assert world_projects["id"] in [p["id"] for p in client.get("/api/world").json()["projects"]]
+    for where in ("folder", "terminal"):
+        r = client.post("/api/world/open", json={"project": world_projects["id"], "where": where})
+        assert (r.status_code, r.json()) == (200, {"ok": True})
+    assert [kind for kind, _ in opened] == ["folder", "terminal"]
+
+
+def test_world_open_refuses_what_the_world_does_not_show(world_projects):
+    client, folders = world_projects["client"], world_projects["folders"]
+    refused = [
+        world_projects["hidden_id"], "unsorted", str(folders["shop & co"]), "C:/Windows", "c:",
+        "//server/share", world_projects["id"] + "/../hidden", "calc.exe",
+    ]
+    folders["shop & co"].rmdir()
+    for project in (*refused, world_projects["id"]):
+        for where in ("folder", "terminal"):
+            r = client.post("/api/world/open", json={"project": project, "where": where})
+            assert r.status_code == 404, project
+    assert world_projects["opened"] == []
+
+
+@pytest.mark.parametrize("body", [
+    {}, {"project": "x"}, {"where": "folder"}, {"project": "", "where": "folder"},
+    {"project": 3, "where": "folder"}, {"project": ["x"], "where": "folder"},
+    {"project": "x", "where": "Folder"}, {"project": "x", "where": "calc"},
+    {"project": "x" * 5000, "where": "folder"}, [],
+], ids=lambda body: repr(body)[:40])
+def test_world_open_rejects_an_invalid_body(world_projects, body):
+    assert world_projects["client"].post("/api/world/open", json=body).status_code == 422
+    assert world_projects["opened"] == []
+
+
+@pytest.mark.parametrize("where", ["folder", "terminal"])
+def test_world_open_reports_a_failed_launch(world_projects, monkeypatch, where):
+    from companion import project_opener
+
+    def fail(*args, **kwargs):
+        raise OSError("no")
+
+    monkeypatch.setattr(project_opener.os, "startfile", fail)
+    monkeypatch.setattr(project_opener.subprocess, "Popen", fail)
+    r = world_projects["client"].post(
+        "/api/world/open", json={"project": world_projects["id"], "where": where}
+    )
+    assert r.status_code == 502
+    assert str(world_projects["folders"]["shop & co"]) not in r.text
+
+
+def test_world_seen_is_returned_with_the_model(world_projects):
+    client, project_id = world_projects["client"], world_projects["id"]
+
+    def seen():
+        return {p["id"]: p["seenStage"] for p in client.get("/api/world").json()["projects"]}
+
+    assert seen() == {project_id: None}
+    for stage in (7, 3):
+        r = client.post("/api/world/seen", json={"stages": {project_id: stage, "c:/nope": 2}})
+        assert (r.status_code, r.json()) == (200, {"ok": True})
+        assert seen() == {project_id: stage}
+
+
+@pytest.mark.parametrize("stages", [
+    None, [], 3, {"x": True}, {"x": "3"}, {"x": 3.5}, {"x": None}, {"x": 0}, {"x": 10},
+    {"x" * 5000: 1}, {f"p{i}": 1 for i in range(2001)},
+], ids=lambda stages: repr(stages)[:40])
+def test_world_seen_rejects_an_invalid_body(world_projects, stages):
+    r = world_projects["client"].post("/api/world/seen", json={"stages": stages})
+    assert r.status_code == 422
+    assert not world_projects["seen_path"].exists()
+
+
+def test_world_seen_says_when_it_could_not_save(world_projects, monkeypatch):
+    def full(*args):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(server_module.world_sources, "_write_json", full)
+    r = world_projects["client"].post(
+        "/api/world/seen", json={"stages": {world_projects["id"]: 2}}
+    )
+    assert r.status_code == 503
 
 
 def test_source_hash_changes_with_any_world_file(tmp_path):

@@ -45,12 +45,14 @@ export const byLabelPriority = (a, b) =>
 // Frames per second worth drawing. Null means stop: nothing can be seen. Only
 // the camera needs more: at 30, zooming felt laggy, and it is over in a moment.
 // The rest of the PC is running the user's projects, so robots and clouds get by
-// on 15, and on 5 in the background.
-export function frameRate({ hidden, focused, busy, turning = false }) {
+// on 15, and on 5 in the background. A celebration is over in seconds, and
+// fireworks jerk below 30.
+export function frameRate({ hidden, focused, busy, turning = false, party = false }) {
   if (hidden) return null;
-  if (!busy && !turning) return 0;
-  if (!focused) return 5;
-  return turning ? 60 : 15;
+  if (!busy && !turning && !party) return 0;
+  if (!focused) return party ? 15 : 5;
+  if (turning) return 60;
+  return party ? 30 : 15;
 }
 
 const CLOUD_SECONDS = 10;

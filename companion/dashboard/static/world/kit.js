@@ -140,6 +140,8 @@ const SHAPES = {
   research: [...walled("base"), "ribs", "dome"],
   portfolio: [...walled("base"), "deck", "roof"],
   props: ["tree", "tree-fine", "crate"],
+  alarm: ["base", "base-fine", "lens", "mirror"],
+  party: ["podium", "trophy", "hat", "cannon", "brass", "stand", "balloon"],
 };
 
 // Refuses an incomplete file: better the plain building than half of this one.
@@ -154,17 +156,19 @@ export function useKit(type, shapes) {
 export const kitShape = (type, name) => kits.get(type)?.get(name);
 export const hasKit = type => kits.has(type);
 
-const asked = new Set();
+const asked = new Map();
 
 // Asked for when the first building of its type is put up: most worlds have two
 // or three of the six. After a failure, the next building put up asks again.
+// `onChange` is for whoever asks first; the promise is kept either way.
 export function loadKit(type, onChange) {
-  if (asked.has(type)) return;
-  asked.add(type);
-  loadModel(type).then(shapes => useKit(type, shapes)).then(onChange, error => {
-    asked.delete(type);
-    console.warn(`Rafiq World: plain ${type}.`, error);
-  });
+  if (!asked.has(type)) {
+    asked.set(type, loadModel(type).then(shapes => useKit(type, shapes)).then(onChange, error => {
+      asked.delete(type);
+      console.warn(`Rafiq World: plain ${type}.`, error);
+    }));
+  }
+  return asked.get(type);
 }
 
 // `storeys` is [name, height it stands at] from the ground up.

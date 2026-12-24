@@ -1,9 +1,11 @@
-"""Gathers what Rafiq World shows, and remembers where each building stands.
+"""Gathers what Rafiq World shows, and remembers where each building stands
+and which stage of it the user has seen.
 
 Every source is read on its own and falls back to "nothing" or its last good
 answer: a locked database or half-written file may blank one detail, never the
 world. Nothing here writes to a project, the harness or a host's own data; the
-only file written is world_state.json (building slots).
+only files written are world_state.json (building slots) and world_seen.json
+(seen stages).
 """
 
 import csv
@@ -28,6 +30,9 @@ DATA_DIR = Path(__file__).resolve().parent / "data"
 CONFIG_PATH = DATA_DIR / "world.json"
 STATE_PATH = DATA_DIR / "world_state.json"
 STATE_VERSION = 1
+# Apart from the slots, so a problem with one can't cost the other.
+SEEN_PATH = DATA_DIR / "world_seen.json"
+SEEN_VERSION = 1
 # "All" in practice; discover_recent_projects defaults to 5.
 RECENT_LIMIT = 500
 # Folders rarely change repo, but one can become a repo while we run.
@@ -37,15 +42,17 @@ _lock = threading.RLock()
 _root_cache = {}       # raw path -> (checked_at, root or None)
 _history_cache = {}    # path -> ((mtime, size, day), totals)
 _slots = None
+_seen = None           # project id -> stage, None until the file could be read
 
 
 def reset_caches():
     """Forgets everything held in memory (tests, and a config reload)."""
-    global _slots
+    global _slots, _seen
     with _lock:
         _root_cache.clear()
         _history_cache.clear()
         _slots = None
+        _seen = None
 
 
 def _safely(label, read, fallback):
@@ -261,7 +268,9 @@ def _opencode_totals(rows):
         root = _root_of(row["directory"])
         if root is not None:
             project_id = _project_id(root)
-            totals[project_id] = totals.get(project_id, 0) + row["tokens"]
+            known = totals.setdefault(project_id, {"lifetime": 0, "today": 0})
+            known["lifetime"] += row["tokens"]
+            known["today"] += row.get("today", 0)
     return totals
 
 
@@ -294,13 +303,15 @@ def _load_slots(path):
     return {}
 
 
-def _save_slots(path, slots):
+def _write_json(path, data):
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = path.with_name(path.name + ".tmp")
-    temp.write_text(
-        json.dumps({"version": STATE_VERSION, "slots": slots}, indent=2), encoding="utf-8"
-    )
+    temp.write_text(json.dumps(data, indent=2), encoding="utf-8")
     os.replace(temp, path)
+
+
+def _save_slots(path, slots):
+    _write_json(path, {"version": STATE_VERSION, "slots": slots})
 
 
 def _remember_projects(projects):
@@ -341,38 +352,112 @@ def _update_slots(ordered_ids):
     return slots
 
 
+# --- Seen stages -------------------------------------------------------------
+
+def _load_seen(path):
+    """Seen stages, or None when the file is there but cannot be read now."""
+    try:
+        text = path.read_bytes()
+    except FileNotFoundError:
+        return {}
+    except OSError:
+        logger.debug("Seen-stage file is locked: %s", path, exc_info=True)
+        return None
+    try:
+        stages = json.loads(text)["stages"]
+        return {
+            k: v for k, v in stages.items()
+            if type(v) is int and v in personal_os.HARNESS_STAGE_SLUGS
+        }
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        # Not kept as evidence like the slots: losing it costs a celebration.
+        logger.warning("Unreadable %s; starting over", path.name)
+        return {}
+
+
+def _seen_stages():
+    """Caller holds _lock."""
+    global _seen
+    if _seen is None:
+        _seen = _safely("seen stages", lambda: _load_seen(Path(SEEN_PATH)), None)
+    return _seen
+
+
+def record_seen_stages(stages):
+    """Remembers the stage the user was shown for each project id. Ids the
+    World doesn't show now are ignored. Returns False if it wasn't saved."""
+    global _seen
+    with _lock:
+        shown, _, _ = _read_shown(load_config())
+        known_ids = {p["id"] for p in shown}
+        updates = {k: v for k, v in stages.items() if k in known_ids}
+        if not updates:
+            return True
+        seen = _seen_stages()
+        if seen is None:
+            # Locked. Writing now would drop every other project's entry.
+            return False
+        merged = {**seen, **updates}
+        if merged == seen:
+            return True
+        try:
+            _write_json(Path(SEEN_PATH), {"version": SEEN_VERSION, "stages": merged})
+        except OSError:
+            logger.warning("Could not save %s", Path(SEEN_PATH).name, exc_info=True)
+            return False
+        _seen = merged
+        return True
+
+
 # --- Assembly ----------------------------------------------------------------
+
+def _read_shown(config):
+    """(projects, session rows, OpenCode rows), without what the user hid.
+    Caller holds _lock."""
+    sessions = _safely("sessions", status_store.get_sessions, [])
+    recent = _safely(
+        "recent projects",
+        lambda: recent_projects.discover_recent_projects(limit=RECENT_LIMIT), [],
+    )
+    pos_rows = _safely("personal os", personal_os.list_projects, [])
+    opencode_rows = _safely("opencode totals", opencode_sessions.query_token_totals, [])
+
+    # Checked one by one, so a malformed status file costs only its own row.
+    rows = [_safely("session", lambda s=s: _session_row(s), None) for s in sessions]
+    sessions = [s for s, row in zip(sessions, rows) if row is not None]
+    rows = [row for row in rows if row is not None]
+    projects = _collect_projects(sessions, recent, pos_rows, opencode_rows)
+    _remember_projects(projects)
+    # Hiding a project hides its workers too, rather than orphaning them.
+    rows = [r for r in rows if r["project_id"] not in config["hidden"]]
+    shown = [p for p in projects.values() if p["id"] not in config["hidden"]]
+    return shown, rows, opencode_rows
+
+
+def find_project_root(project_id):
+    """The folder of a project the World shows right now, or None.
+
+    The id comes from a web page, so it is only ever compared with the ids
+    worked out here and never turned into a path. "unsorted" isn't among them."""
+    with _lock:
+        shown, _, _ = _read_shown(load_config())
+    return next((p["root"] for p in shown if p["id"] == project_id), None)
+
 
 def get_world(now=None):
     """The current world model. One lock covers the build, so overlapping polls
     share caches instead of racing to fill them."""
     with _lock:
         now = time.time() if now is None else now
-        sessions = _safely("sessions", status_store.get_sessions, [])
-        recent = _safely(
-            "recent projects",
-            lambda: recent_projects.discover_recent_projects(limit=RECENT_LIMIT), [],
-        )
-        pos_rows = _safely("personal os", personal_os.list_projects, [])
-        opencode_rows = _safely("opencode totals", opencode_sessions.query_token_totals, [])
         config = load_config()
-
-        # Checked one by one, so a malformed status file costs only its own row.
-        rows = [_safely("session", lambda s=s: _session_row(s), None) for s in sessions]
-        sessions = [s for s, row in zip(sessions, rows) if row is not None]
-        rows = [row for row in rows if row is not None]
-        projects = _collect_projects(sessions, recent, pos_rows, opencode_rows)
-        _remember_projects(projects)
-        # Hiding a project hides its workers too, rather than orphaning them.
-        rows = [r for r in rows if r["project_id"] not in config["hidden"]]
-        shown = [p for p in projects.values() if p["id"] not in config["hidden"]]
+        shown, rows, opencode_rows = _read_shown(config)
         for project in shown:
             project["harness_type"] = _harness_type(project["root"])
 
         live_ids = {r["project_id"] for r in rows}
         slots = _update_slots(world_model.order_projects(shown, live_ids))
 
-        return world_model.build_world(
+        model = world_model.build_world(
             projects=shown,
             sessions=rows,
             stages={
@@ -388,3 +473,10 @@ def get_world(now=None):
             slots=slots,
             now=now,
         )
+        seen = _seen_stages() or {}
+        shown_ids = {p["id"] for p in shown}
+        for project in model["projects"]:
+            # Unsorted has no stage, whatever a hand-edited file says.
+            known = project["id"] in shown_ids
+            project["seenStage"] = seen.get(project["id"]) if known else None
+        return model

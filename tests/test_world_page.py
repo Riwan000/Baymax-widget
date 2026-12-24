@@ -65,6 +65,14 @@ def test_the_webgl_canvas_is_never_put_on_the_page():
     assert "screen.show()" in source[source.index("renderer.render("):][:200]
 
 
+def test_every_poll_looks_for_something_to_celebrate():
+    # What it then does is tested in tests/js; nothing there runs main.js.
+    source = (WORLD / "main.js").read_text(encoding="utf-8")
+    shown = source[source.index("  function show(model)"):source.index("  let timer = 0;")]
+    assert "celebrate(model);" in shown and "showCard();" in shown
+    assert "cheer(project);\n    remember({ [project.id]: project.stage.id });" in source.replace("\r\n", "\n")
+
+
 def in_a_window(code, **env):
     """Runs `code` with a MissionControlWindow called `window`, in a process of
     its own: Qt allows one QApplication, and reads the flags only once."""

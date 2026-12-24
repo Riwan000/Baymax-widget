@@ -3,9 +3,12 @@ import * as THREE from "./three.module.js";
 import { createApi } from "./api.js";
 import { createApproval } from "./approval.js";
 import { createCamera } from "./camera.js";
+import { createCheers } from "./cheers.js";
 import { createLabels } from "./labels.js";
+import { createMilestones } from "./milestones.js";
 import { firstBlocked, sessionToOpen } from "./panel-state.js";
 import { createPanel } from "./panel.js";
+import { createProjectCard } from "./project-card.js";
 import { hoursOf } from "./daylight.js";
 import { createEco } from "./eco.js";
 import { createScene } from "./scene.js";
@@ -66,7 +69,10 @@ function start(renderer) {
   const view = $("view");
   const screen = createScreen(renderer);
   view.append(screen.canvas);
-  const world = createScene(renderer, () => wake());
+  const world = createScene(renderer, () => wake(), project => {
+    cheer(project);
+    remember({ [project.id]: project.stage.id });
+  });
   let turning = false;
   // Nobody has touched it yet, so opening it does not set the clouds going.
   let lastInput = -Infinity;
@@ -117,14 +123,38 @@ function start(renderer) {
     call, onSettled: () => poll(), onMissed: missed => panel.warn(missed),
   });
   const panel = createPanel($("panel"), { call, approval, onSelect: select });
+  const card = createProjectCard($("card"), {
+    call,
+    // Only the card: a request may be open in the panel, half read.
+    onClose() {
+      cardClosed = true;
+      card.hide();
+    },
+    onSession(session) {
+      if ($("panel").hidden) showPanel(true);
+      panel.open(session);
+    },
+  });
+  const milestones = createMilestones();
+  const cheer = createCheers($("cheers"), id => select(id, null));
+  let latest = null;
+  let cardClosed = false;
+
+  function showCard() {
+    const project = latest?.projects.find(p => p.id === selected);
+    if (project && !cardClosed) card.show(project, latest.generatedAt);
+    else card.hide();
+  }
 
   function select(project, session) {
     selected = project;
+    cardClosed = false;
     // Sessions outside any project stand on the plaza, which has no building.
     rig.flyTo(world.buildings.get(project)?.center ?? PLAZA_CENTER);
     panel.select(project);
     if (session) panel.open(session);
     else panel.close();
+    showCard();
     wake();
   }
 
@@ -132,6 +162,7 @@ function start(renderer) {
     selected = null;
     panel.select(null);
     panel.close();
+    card.hide();
     wake();
   }
 
@@ -175,7 +206,7 @@ function start(renderer) {
 
   function frame(time) {
     const visible = { hidden: document.hidden, focused: document.hasFocus() };
-    const rate = frameRate({ ...visible, busy: true, turning });
+    const rate = frameRate({ ...visible, busy: true, turning, party: world.isPartying() });
     if (rate === null) return;
     // 2 ms of slack, or a 60 Hz screen rounds 30 fps down to 20.
     if (time - lastFrame < 1000 / rate - 2) {
@@ -192,7 +223,7 @@ function start(renderer) {
       focused: visible.focused, sinceInput: (time - lastInput) / 1000, calm: motion.matches, eco: eco.isOn(),
     });
     if (drifting) world.drift(dt);
-    const busy = world.animate(time / 1000, dt, motion.matches);
+    const busy = world.animate(time / 1000, dt, motion.matches, rig.distance);
     renderer.render(world.scene, rig.camera);
     // A lost context renders nothing; keep the last good picture instead.
     if (!contextLost) screen.show();
@@ -203,11 +234,27 @@ function start(renderer) {
     });
     stats.frames += 1;
     // With nothing moving the loop ends; the next poll or gesture restarts it.
-    if (frameRate({ ...visible, busy: busy || drifting || sharpness.pending(), turning })) wake();
+    if (frameRate({ ...visible, busy: busy || drifting || sharpness.pending(), turning, party: world.isPartying() })) wake();
+  }
+
+  // If this fails, the worst is one party too many on the next visit.
+  function remember(stages) {
+    if (Object.keys(stages).length) call("/api/world/seen", { method: "POST", body: { stages } });
+  }
+
+  function celebrate(model) {
+    const { levelUps, finished, seen } = milestones.observe(model);
+    for (const project of levelUps) world.celebrate(project, motion.matches);
+    for (const session of finished) world.applaud(session, motion.matches);
+    // One that has yet to be celebrated isn't seen until its party begins: the
+    // page may be closed while it waits for its turn.
+    const waits = new Set(levelUps.map(({ id }) => id));
+    remember(Object.fromEntries(Object.entries(seen).filter(([id]) => !waits.has(id))));
   }
 
   function show(model) {
     tellTime();
+    latest = model;
     // Before the scene, so the approvals still work if drawing ever fails.
     panel.update(model);
     urgent = firstBlocked(model.projects);
@@ -218,6 +265,8 @@ function start(renderer) {
     const first = world.projects.size === 0;
     if (world.apply(model)) frameWorld(first);
     if (selected && !model.projects.some(p => p.id === selected)) deselect();
+    showCard();
+    celebrate(model);
     // Polls keep succeeding while the picture is gone, and must not hide why.
     if (contextLost) notice(LOST_GRAPHICS);
     else notice(projects ? "" : "No projects yet. Start a coding session and its building will appear here.");
@@ -294,7 +343,7 @@ function start(renderer) {
       edges.top = Math.max(edges.top, corner.y);
     }
     return {
-      ...stats, eco: eco.isOn(), pixelRatio: renderer.getPixelRatio(), focused: document.hasFocus(), edges, distance: rig.distance, radius: world.radius, buildings: world.buildings.size, workers: world.workers.count(), crates: world.crates.count(),
+      ...stats, eco: eco.isOn(), pixelRatio: renderer.getPixelRatio(), focused: document.hasFocus(), edges, distance: rig.distance, radius: world.radius, buildings: world.buildings.size, workers: world.workers.count(), crates: world.crates.count(), alarms: world.alarms.count(), partying: world.isPartying(),
       calls: renderer.info.render.calls, triangles: renderer.info.render.triangles,
       geometries: renderer.info.memory.geometries, textures: renderer.info.memory.textures,
       notice: $("notice").hidden ? "" : $("notice").textContent,

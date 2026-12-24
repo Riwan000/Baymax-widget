@@ -362,7 +362,36 @@ def _is_claude_backed(raw_model):
     return isinstance(data, dict) and data.get("providerID") in CLAUDE_BACKED_PROVIDERS
 
 
-def _read_totals(path):
+def _tokens_since(conn, start):
+    """{session_id: tokens} spent from `start` on. session_v2 keeps only running
+    totals, so this adds up the messages. The + stops SQLite from walking through
+    all of them in session order instead of using the index on their time.
+    Empty when they can't be read: that must not cost the lifetime totals."""
+    try:
+        return dict(conn.execute(
+            "SELECT session_id, SUM(COALESCE(json_extract(data, '$.tokens.input'), 0)"
+            " + COALESCE(json_extract(data, '$.tokens.output'), 0))"
+            " FROM session_message WHERE time_created >= ? AND type = 'assistant' GROUP BY +session_id",
+            (int(start * 1000),),
+        ).fetchall())
+    except sqlite3.Error:
+        return {}
+
+
+def _whole(value):
+    """A count from someone else's database, which can hold anything."""
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError, OverflowError):
+        return 0
+
+
+def _start_of_day(now):
+    day = time.localtime(now)
+    return time.mktime((day.tm_year, day.tm_mon, day.tm_mday, 0, 0, 0, 0, 0, -1))
+
+
+def _read_totals(path, now):
     """{session_id: row} for every session in one database, or None if it
     could not be read. A missing database is simply empty."""
     if not path.exists():
@@ -376,6 +405,7 @@ def _read_totals(path):
             "SELECT id, directory, model, time_updated, tokens_input, tokens_output"
             " FROM session_v2"
         ).fetchall()
+        today = _tokens_since(conn, _start_of_day(now))
     except sqlite3.Error:
         return None
     finally:
@@ -383,7 +413,8 @@ def _read_totals(path):
     return {
         session_id: {
             "directory": directory,
-            "tokens": int(tokens_in or 0) + int(tokens_out or 0),
+            "tokens": _whole(tokens_in) + _whole(tokens_out),
+            "today": _whole(today.get(session_id)),
             "updated_at": (updated or 0) / 1000.0,
         }
         for session_id, directory, model, updated, tokens_in, tokens_out in rows
@@ -392,8 +423,8 @@ def _read_totals(path):
 
 
 def query_token_totals(db_paths=None, now=None):
-    """Lifetime tokens for every OpenCode session, as directory / tokens /
-    updated_at rows.
+    """Lifetime and today's tokens for every OpenCode session, as directory /
+    tokens / today / updated_at rows.
 
     query_sessions() cannot answer this: it only returns sessions touched in
     the last 15 minutes, so a total built on it shrinks whenever one goes
@@ -410,8 +441,13 @@ def query_token_totals(db_paths=None, now=None):
     else:
         by_db = {}
         for path in paths:
-            rows = _read_totals(path)
-            by_db[path] = previous.get(path, {}) if rows is None else rows
+            rows = _read_totals(path, now)
+            if rows is None:
+                rows = previous.get(path, {})
+                # Kept from before midnight, "today" means yesterday.
+                if _totals_cache["at"] < _start_of_day(now):
+                    rows = {key: {**row, "today": 0} for key, row in rows.items()}
+            by_db[path] = rows
         if use_default:
             _totals_cache["at"] = now
             _totals_cache["by_db"] = by_db

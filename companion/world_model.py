@@ -113,9 +113,10 @@ def _summary_state(sessions):
 
 def _token_totals(project, history, opencode_totals):
     hooks = history.get(project["folder"].lower(), {})
+    opencode = opencode_totals.get(project["id"], {})
     return {
-        "lifetime": hooks.get("lifetime", 0) + opencode_totals.get(project["id"], 0),
-        "today": hooks.get("today", 0),
+        "lifetime": hooks.get("lifetime", 0) + opencode.get("lifetime", 0),
+        "today": hooks.get("today", 0) + opencode.get("today", 0),
         # History only knows folder names, so same-named folders share a total.
         "approximate": True,
     }

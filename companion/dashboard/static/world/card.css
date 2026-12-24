@@ -1,0 +1,38 @@
+#card { position: fixed; left: 20px; bottom: 20px; width: 312px; max-width: calc(100vw - 40px); max-height: calc(100vh - 130px); overflow-y: auto; color-scheme: dark; padding: 12px 14px 14px; background: #061a14; border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 10px 30px rgba(0, 0, 0, .35); }
+#card.blocked { border-color: var(--red); }
+#card p, #card h2, #card dl, #card dd, #card ul { margin: 0; padding: 0; list-style: none; }
+.card-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+#card h2 { font-size: 17px; font-weight: 650; overflow-wrap: anywhere; }
+.card-close { flex: none; width: 28px; height: 28px; padding: 0; font-size: 18px; line-height: 1; background: none; border-color: transparent; }
+#card .card-stage { margin-top: 2px; color: var(--dim); }
+.card-steps { display: flex; gap: 3px; margin-top: 8px; }
+.card-steps i { flex: 1; height: 5px; border-radius: 3px; background: rgba(157, 189, 176, .22); }
+.card-steps i.done { background: #2ee6a6; }
+#card .card-facts { display: flex; gap: 8px; margin-top: 12px; }
+.card-facts div { flex: 1; }
+.card-facts dt { font-size: 12px; color: var(--dim); }
+.card-facts dd { font-size: 15px; font-weight: 600; white-space: nowrap; }
+#card .card-agents { margin-top: 12px; border-top: 1px solid var(--line); padding-top: 6px; }
+.card-agent { display: flex; align-items: baseline; gap: 8px; width: calc(100% + 12px); margin: 0 -6px; padding: 4px 6px; text-align: left; background: none; border-color: transparent; }
+.card-agent .dot { flex: none; width: 9px; height: 9px; border-radius: 50%; }
+.card-agent .host { flex: 1; }
+.card-agent .state { font-weight: 600; }
+#card .card-task { margin: 0 0 6px 17px; color: var(--dim); overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+#card .card-quiet { padding: 4px 0; color: var(--dim); }
+.card-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.card-actions button[aria-disabled="true"] { opacity: .5; }
+.card-actions button { flex: 1; white-space: nowrap; background: #0d3227; }
+#card .card-note { margin-top: 8px; color: #ffb3ac; }
+#card .card-note:empty { display: none; }
+/* Good news, clear of the fireworks and the card. Buttons, because they lead there. */
+#cheers { position: fixed; left: 20px; right: 330px; bottom: 24px; display: flex; flex-direction: column; align-items: center; gap: 8px; pointer-events: none; }
+#card:not([hidden]) + #cheers { left: 346px; }
+body:has(#panel[hidden]) #cheers { right: 20px; }
+/* No room beside the card, so above it. */
+@media (max-width: 1000px) {
+  #card:not([hidden]) + #cheers { left: 20px; top: 110px; bottom: auto; }
+}
+.cheer { pointer-events: auto; padding: 10px 20px; font-size: 16px; color: #2b1a00; background: #ffd166; border-color: #fff0c2; border-radius: 10px; box-shadow: 0 8px 26px rgba(0, 0, 0, .35); animation: cheer .45s cubic-bezier(.2, 1.6, .4, 1); }
+.cheer strong { font-weight: 700; }
+@keyframes cheer { from { transform: translateY(18px) scale(.8); opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .cheer { animation: none; } }

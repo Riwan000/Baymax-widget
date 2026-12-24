@@ -5,6 +5,7 @@
 // the panel names it. The state shows on his screen.
 import * as THREE from "./three.module.js";
 import { makeFaces } from "./faces.js";
+import { kitShape } from "./kit.js";
 import { STATE } from "./palette.js";
 import { Parts, canvasTexture, solidMaterial } from "./parts.js";
 import { JOINT, U, robotMaterial, shellFor } from "./rafiq.js";
@@ -16,6 +17,8 @@ const LOOK_UP = -0.3;
 // Fits between the sides of the dock, ears included.
 const DOCKED_SCALE = 0.7;
 const FACES_PER_SECOND = 2.5;
+// On top of his head, a little to one side.
+const HAT = { x: 1.6 * U, y: 12.6 * U, size: 0.5, tip: -0.14 };
 
 let faces = null;
 let snooze = null;
@@ -76,8 +79,18 @@ const REST = {
 };
 
 // Where every joint should be right now. `t` is the worker's own clock.
-export function poseFor(state, t, { walking, docked }) {
+export function poseFor(state, t, { walking, docked, party = false }) {
   const swing = Math.sin(t * 9);
+  if (party && !walking) {
+    // Arms up by turns, on the beat of the hops.
+    const beat = Math.sin(t * 6);
+    const hop = Math.abs(beat);
+    return {
+      ...REST, armLx: -1.5 - beat * 0.7, armRx: -1.5 + beat * 0.7, armLz: -0.4, armRz: 0.4, bendL: -0.45, bendR: -0.45,
+      legs: beat * 0.25, turn: Math.sin(t * 3) * 0.5, roll: beat * 0.1, tilt: -beat * 0.14, lift: hop * 0.26, squash: 0.94 + hop * 0.1,
+      size: docked ? DOCKED_SCALE : 1,
+    };
+  }
   if (walking) {
     return {
       ...REST, armLx: swing * 0.5, armRx: -swing * 0.5, bendL: -0.35 + Math.min(0, swing) * 0.3,
@@ -163,6 +176,12 @@ export function createBot(hostId) {
   hammer.rotation.x = 1.1;
   const crate = mesh(figure, props.crate);
   crate.position.set(0, 11 * U, 9 * U);
+  const hat = new THREE.Mesh(undefined, solidMaterial);
+  hat.position.set(HAT.x, HAT.y, 0);
+  hat.rotation.z = HAT.tip;
+  hat.scale.setScalar(HAT.size);
+  hat.visible = false;
+  head[1].add(hat);
   const shadow = mesh(group, props.shadow, props.shadowMaterial);
   shadow.position.y = 0.035;
   const ring = mesh(group, props.ring, shell.ring);
@@ -175,18 +194,21 @@ export function createBot(hostId) {
   let now = { ...REST };
 
   // Returns true while any joint is still on its way somewhere.
-  function update(state, time, dt, { walking, docked, calm }) {
+  function update(state, time, dt, { walking, docked, calm, party = false }) {
     const look = shellFor(hostId, state === "stale");
     for (const [name, made] of joints) made.geometry = look[name];
     screen.geometry = look.screen;
     ring.material = state === "permission" ? props.alarm : look.ring;
-    const frames = faces[faceOf(state, docked)] ?? faces.stale;
+    const frames = party ? faces.running : faces[faceOf(state, docked)] ?? faces.stale;
     screen.material = frames[calm ? 0 : Math.floor(time * FACES_PER_SECOND) % frames.length];
-    hammer.visible = state === "running" && !walking;
-    crate.visible = state === "editing" && !walking;
-    sleep.visible = docked;
+    hammer.visible = state === "running" && !walking && !party;
+    crate.visible = state === "editing" && !walking && !party;
+    sleep.visible = docked && !party;
+    // Its shape is only loaded for the first celebration.
+    hat.geometry = kitShape("party", "hat") ?? hat.geometry;
+    hat.visible = party && hat.geometry.index !== null;
 
-    const goal = poseFor(state, calm ? 0.4 : time, { walking, docked });
+    const goal = poseFor(state, calm ? 0.4 : time, { walking, docked, party: party && !calm });
     // Swings follow their curve exactly; easing them would shrink them.
     const step = calm ? 1 : 1 - Math.exp(-EASE * dt);
     let unsettled = false;

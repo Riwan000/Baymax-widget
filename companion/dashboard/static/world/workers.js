@@ -20,6 +20,7 @@ const approach = (from, to, step) => (Math.abs(to - from) <= step ? to : from + 
 
 export function createWorkers(scene) {
   const crews = new Map();
+  let partying = new Set();
 
   function placePlot(plot, project) {
     // Sessions without a project gather on the plaza, centred on their spots.
@@ -188,7 +189,11 @@ export function createWorkers(scene) {
     if (worker) goTo(worker.walker, isFree(worker) ? homeFor(worker) : DOOR);
   }
 
-  function moveWorker(crew, id, worker, dt, calm) {
+  // Whoever waits for the user, or has stopped answering, is no part of it.
+  const isDancing = (projectId, { session, leaving }) =>
+    partying.has(projectId) && !leaving && session.state !== "permission" && session.state !== "stale";
+
+  function moveWorker(crew, id, worker, dt, calm, party) {
     const { walker, session, bot } = worker;
     if (calm) Object.assign(walker, { ...homeFor(worker), vx: 0, vz: 0, path: [] });
     walk(walker, dt);
@@ -211,7 +216,7 @@ export function createWorkers(scene) {
     bot.group.position.set(walker.x, 0, walker.z);
     bot.group.rotation.y = worker.heading;
     bot.group.scale.setScalar(Math.max(worker.size, 0.001));
-    const posing = bot.update(session.state, worker.clock, dt, { walking, docked, calm });
+    const posing = bot.update(session.state, worker.clock, dt, { walking, docked, calm, party });
 
     let growing = false;
     const show = (prop, shown) => {
@@ -223,10 +228,10 @@ export function createWorkers(scene) {
     };
     show(worker.dock, resting && outside);
     const atWork = !worker.leaving && !resting && isAt(walker, homeFor(worker));
-    show(worker.bench, BENCH_STATES.has(session.state) && atWork);
+    show(worker.bench, BENCH_STATES.has(session.state) && atWork && !party);
 
     const active = ACTIVE_STATES.has(session.state);
-    if (session.state === "running" && atWork && !calm) {
+    if (session.state === "running" && atWork && !calm && !party) {
       worker.sparks += dt * SPARKS_PER_SECOND;
       // Only as the hammer lands, which is the last third of each swing.
       if ((worker.clock * 1.7) % 1 > 0.9 && worker.sparks >= 1) {
@@ -244,7 +249,7 @@ export function createWorkers(scene) {
     for (const [projectId, crew] of [...crews]) {
       if (!calm) direct(crew);
       for (const [id, worker] of [...crew.workers]) {
-        if (moveWorker(crew, id, worker, dt, calm)) busy = true;
+        if (moveWorker(crew, id, worker, dt, calm, isDancing(projectId, worker))) busy = true;
       }
       if (!crew.workers.size) {
         scene.remove(crew.plot);
@@ -272,8 +277,21 @@ export function createWorkers(scene) {
     return all;
   }
 
+  // Where a session's robot stands, or null when it is not on show.
+  function whereIs(sessionId) {
+    for (const { plot, workers } of crews.values()) {
+      const walker = workers.get(sessionId)?.walker;
+      if (walker) return new THREE.Vector3(walker.x, 0, walker.z).applyMatrix4(plot.matrixWorld);
+    }
+    return null;
+  }
+
   return {
-    sync, animate, heads,
+    sync, animate, heads, whereIs,
+    // The projects whose robots dance.
+    dance(ids) {
+      partying = ids;
+    },
     hiddenAt: id => crews.get(id)?.hidden ?? 0,
     count: () => [...crews.values()].reduce((sum, crew) => sum + [...crew.workers.values()].filter(w => !w.leaving).length, 0),
   };

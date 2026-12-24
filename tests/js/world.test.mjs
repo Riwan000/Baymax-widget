@@ -103,6 +103,11 @@ test("drawing slows down unfocused and stops when hidden", () => {
   assert.equal(frameRate({ hidden: false, focused: false, busy: true }), 5);
   assert.equal(frameRate({ hidden: false, focused: false, busy: true, turning: true }), 5);
   assert.equal(frameRate({ hidden: false, focused: true, busy: false }), 0);
+  // Fireworks jerk below 30, but nobody sees them in a hidden window.
+  assert.equal(frameRate({ hidden: false, focused: true, busy: true, party: true }), 30);
+  assert.equal(frameRate({ hidden: false, focused: true, busy: true, turning: true, party: true }), 60);
+  assert.equal(frameRate({ hidden: false, focused: false, busy: true, party: true }), 15);
+  assert.equal(frameRate({ hidden: true, focused: false, busy: true, party: true }), null);
 });
 
 test("clouds stop when nobody is there, so an unattended world stops drawing", () => {

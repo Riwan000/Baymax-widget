@@ -82,6 +82,7 @@ def world(tmp_path, monkeypatch):
     data = {"sessions": [], "recent": [], "pos": [], "opencode": []}
     monkeypatch.setattr(world_sources, "CONFIG_PATH", tmp_path / "world.json")
     monkeypatch.setattr(world_sources, "STATE_PATH", tmp_path / "world_state.json")
+    monkeypatch.setattr(world_sources, "SEEN_PATH", tmp_path / "world_seen.json")
     monkeypatch.setattr(status_store, "HISTORY_CSV_PATH", tmp_path / "history.csv")
     monkeypatch.setattr(status_store, "get_sessions", lambda: data["sessions"])
     monkeypatch.setattr(
@@ -224,11 +225,11 @@ def test_tokens_add_history_and_opencode_but_not_live_sessions(world):
         (today, "Shop", "junk", ""), ("bad", "Shop", 1, 0), (today, "proj", 9, 9),
     ])
     world["sessions"] = [session(path, tokens_in=5, tokens_out=5)]
-    world["opencode"] = [{"directory": str(path), "tokens": 1000, "updated_at": NOW}]
+    world["opencode"] = [{"directory": str(path), "tokens": 1000, "today": 300, "updated_at": NOW}]
     model = world_sources.get_world(NOW)
     # "proj" is only a name in history, so it gets no building.
     assert [p["name"] for p in model["projects"]] == ["Shop"]
-    assert model["projects"][0]["tokens"] == {"lifetime": 1131, "today": 10, "approximate": True}
+    assert model["projects"][0]["tokens"] == {"lifetime": 1131, "today": 310, "approximate": True}
 
 
 def test_deleted_folders_are_not_projects(world):
@@ -327,6 +328,125 @@ def test_opencode_failing_at_startup_does_not_move_buildings(world):
     assert slots_of(world_sources.get_world(NOW)) == before
 
 
+# --- Seen stages and looking up a project's folder ---------------------------
+
+def seen_of(model):
+    return {p["name"]: p["seenStage"] for p in model["projects"]}
+
+
+def ids_of(model):
+    return {p["name"]: p["id"] for p in model["projects"]}
+
+
+def test_seen_stages_survive_a_restart_and_may_go_down(world):
+    world["recent"] = [recent(world["folder"](n)) for n in "ab"]
+    world["sessions"] = [session("")]
+    ids = ids_of(world_sources.get_world(NOW))
+    assert seen_of(world_sources.get_world(NOW)) == {"a": None, "b": None, "Unsorted": None}
+
+    assert world_sources.record_seen_stages({ids["a"]: 7, ids["b"]: 2}) is True
+    assert world_sources.record_seen_stages({ids["a"]: 3}) is True
+    world_sources.reset_caches()
+    assert seen_of(world_sources.get_world(NOW)) == {"a": 3, "b": 2, "Unsorted": None}
+
+
+def test_only_ids_the_world_shows_are_recorded(world):
+    a, noise = world["folder"]("a"), world["folder"]("noise")
+    world["recent"] = [recent(a), recent(noise)]
+    world["sessions"] = [session("")]
+    ids = ids_of(world_sources.get_world(NOW))
+    (world["tmp"] / "world.json").write_text(
+        json.dumps({"hideProjects": [str(noise)]}), encoding="utf-8"
+    )
+    assert world_sources.record_seen_stages(
+        {"unsorted": 5, "c:/nope": 5, ids["noise"]: 5, ids["a"]: 4}
+    ) is True
+    saved = json.loads((world["tmp"] / "world_seen.json").read_text(encoding="utf-8"))
+    assert saved["stages"] == {ids["a"]: 4}
+
+
+def test_seen_file_is_only_written_when_something_changed(world, monkeypatch):
+    world["recent"] = [recent(world["folder"]("a"))]
+    project_id = ids_of(world_sources.get_world(NOW))["a"]
+    writes = []
+    real_write = world_sources._write_json
+    monkeypatch.setattr(
+        world_sources, "_write_json", lambda *a: writes.append(a) or real_write(*a)
+    )
+    for stages in ({}, {"c:/nope": 1}, {project_id: 4}, {project_id: 4}):
+        assert world_sources.record_seen_stages(stages) is True
+    assert len(writes) == 1
+
+
+@pytest.mark.parametrize("content", [
+    b"", b"[]", b"\xff\xfe\x00bad", b'{"stages": 3}', b"[" * 100_000,
+    b'{"stages": {"unsorted": 4, "PROJECT": true}}', b'{"stages": {"PROJECT": 12}}',
+    b'{"stages": {"PROJECT": [1]}}',
+], ids=lambda content: repr(content[:40]))
+def test_a_bad_seen_file_means_nothing_was_seen(world, content):
+    world["recent"] = [recent(world["folder"]("a"))]
+    world["sessions"] = [session("")]
+    project_id = ids_of(world_sources.get_world(NOW))["a"]
+    world_sources.reset_caches()
+    (world["tmp"] / "world_seen.json").write_bytes(content.replace(b"PROJECT", project_id.encode()))
+    assert seen_of(world_sources.get_world(NOW)) == {"a": None, "Unsorted": None}
+    assert world_sources.record_seen_stages({project_id: 6}) is True
+    assert seen_of(world_sources.get_world(NOW))["a"] == 6
+
+
+def test_locked_seen_file_is_retried_and_never_overwritten(world, monkeypatch):
+    world["recent"] = [recent(world["folder"](n)) for n in "ab"]
+    ids = ids_of(world_sources.get_world(NOW))
+    world_sources.record_seen_stages({ids["a"]: 7})
+    world_sources.reset_caches()
+    seen_file = world["tmp"] / "world_seen.json"
+    real_read = Path.read_bytes
+
+    def locked(path):
+        if path == seen_file:
+            raise PermissionError("in use")
+        return real_read(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "read_bytes", locked)
+        assert seen_of(world_sources.get_world(NOW)) == {"a": None, "b": None}
+        assert world_sources.record_seen_stages({ids["b"]: 2}) is False
+    assert world_sources.record_seen_stages({ids["b"]: 2}) is True
+    assert seen_of(world_sources.get_world(NOW)) == {"a": 7, "b": 2}
+
+
+def test_a_failed_seen_save_is_reported_and_not_pretended(world, monkeypatch):
+    world["recent"] = [recent(world["folder"]("a"))]
+    project_id = ids_of(world_sources.get_world(NOW))["a"]
+
+    def full(*args):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(world_sources, "_write_json", full)
+    assert world_sources.record_seen_stages({project_id: 4}) is False
+    assert seen_of(world_sources.get_world(NOW)) == {"a": None}
+
+
+def test_find_project_root_matches_ids_and_nothing_else(world):
+    shop, noise = world["folder"]("Shop & Co"), world["folder"]("noise")
+    world["recent"] = [recent(shop), recent(noise)]
+    world["sessions"] = [session("")]
+    ids = ids_of(world_sources.get_world(NOW))
+    assert world_sources.find_project_root(ids["Shop & Co"]) == shop.resolve()
+    # A path to the same folder is not its id, and an existing folder that
+    # isn't a project stays out of reach.
+    for text in (
+        str(shop), ids["Shop & Co"] + "/", ids["Shop & Co"] + "/../noise", "unsorted", "", ".",
+        str(world["tmp"]), Path.home().as_posix().lower(), "c:", "//server/share",
+    ):
+        assert world_sources.find_project_root(text) is None, text
+
+    (world["tmp"] / "world.json").write_text(
+        json.dumps({"hideProjects": [str(noise)]}), encoding="utf-8"
+    )
+    assert world_sources.find_project_root(ids["noise"]) is None
+
+
 def test_history_locked_by_another_program_keeps_the_last_totals(world, monkeypatch):
     world["recent"] = [recent(world["folder"]("a"))]
     write_history(world, [("2026-01-01T00:00:00+00:00", "a", 100, 0)])
@@ -392,13 +512,52 @@ def test_opencode_totals_keep_old_sessions_and_count_each_once(tmp_path):
     assert sorted(r["tokens"] for r in rows) == [11, 22, 303]
 
 
+def test_opencode_tokens_of_today_are_those_since_midnight(tmp_path):
+    midnight = opencode_sessions._start_of_day(NOW)
+    db = make_db(tmp_path / "a.db", [("s", "C:/p", None, None, 1000, None, 900, 90), ("t", "C:/p", None, None, 1000, None, 5, 5)])
+    conn = sqlite3.connect(db)
+    conn.execute("CREATE TABLE session_message (session_id TEXT, type TEXT, time_created INTEGER, data TEXT)")
+    spent = json.dumps({"tokens": {"input": 10, "output": 1, "cache": {"read": 5000}}})
+    conn.executemany("INSERT INTO session_message VALUES (?, ?, ?, ?)", [
+        ("s", "assistant", int(midnight * 1000) - 1, spent), ("s", "assistant", int(midnight * 1000), spent),
+        ("s", "assistant", int(midnight * 1000) + 5, spent), ("s", "assistant", int(midnight * 1000) + 6, "{}"),
+        ("s", "user", int(midnight * 1000) + 7, spent),
+    ])
+    conn.commit()
+    conn.close()
+    rows = opencode_sessions.query_token_totals([db], now=NOW)
+    assert sorted((r["tokens"], r["today"]) for r in rows) == [(10, 0), (990, 22)]
+
+
+def test_opencode_tokens_of_yesterday_are_not_todays(tmp_path, monkeypatch):
+    midnight = opencode_sessions._start_of_day(NOW)
+    row = {"directory": "C:/p", "tokens": 11, "today": 7, "updated_at": 1.0}
+    db = make_db(tmp_path / "a.db", [])
+    monkeypatch.setenv("OPENCODE_STATUS_DB", str(db))
+    opencode_sessions.clear_cache()
+    try:
+        monkeypatch.setattr(opencode_sessions, "_read_totals", lambda path, now: {"s": row})
+        assert opencode_sessions.query_token_totals(now=midnight - 60)[0]["today"] == 7
+        monkeypatch.setattr(opencode_sessions, "_read_totals", lambda path, now: None)
+        for later in (60, 3600):
+            kept = opencode_sessions.query_token_totals(now=midnight + later)[0]
+            assert (kept["tokens"], kept["today"]) == (11, 0)
+    finally:
+        opencode_sessions.clear_cache()
+
+
+def test_an_impossible_opencode_count_is_not_counted(tmp_path):
+    db = make_db(tmp_path / "a.db", [("s", "C:/p", None, None, 1000, None, float("inf"), 4), ("t", "C:/p", None, None, 1000, None, 5, "x")])
+    assert sorted(r["tokens"] for r in opencode_sessions.query_token_totals([db], now=NOW)) == [4, 5]
+
+
 def test_opencode_totals_hold_while_the_database_is_unreadable(tmp_path, monkeypatch):
     db = make_db(tmp_path / "a.db", [("s", "C:/p", None, None, 1000, None, 10, 1)])
     monkeypatch.setenv("OPENCODE_STATUS_DB", str(db))
     opencode_sessions.clear_cache()
     try:
         assert opencode_sessions.query_token_totals(now=NOW)[0]["tokens"] == 11
-        monkeypatch.setattr(opencode_sessions, "_read_totals", lambda path: None)
+        monkeypatch.setattr(opencode_sessions, "_read_totals", lambda path, now: None)
         assert opencode_sessions.query_token_totals(now=NOW + 999)[0]["tokens"] == 11
     finally:
         opencode_sessions.clear_cache()
