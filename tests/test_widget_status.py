@@ -671,6 +671,26 @@ class TestHandleNotificationChoices:
         assert record["alertChoices"] == []
 
 
+class TestAtomicWrite:
+    def test_a_file_being_read_is_replaced_once_it_is_free(self, status_dir):
+        path = status_dir / "p1.json"
+        ws.atomic_write(path, {"status": "running"})
+        reader = open(path, encoding="utf-8")
+        threading.Timer(0.06, reader.close).start()
+        ws.atomic_write(path, {"status": "finished"})
+        assert json.loads(path.read_text(encoding="utf-8")) == {"status": "finished"}
+
+    def test_one_that_never_gets_free_leaves_nothing_behind(self, status_dir):
+        path = status_dir / "p1.json"
+        ws.atomic_write(path, {"status": "running"})
+        with open(path, encoding="utf-8"):
+            started = time.monotonic()
+            with pytest.raises(PermissionError):
+                ws.atomic_write(path, {"status": "finished"})
+            assert time.monotonic() - started < 2
+        assert [p.name for p in status_dir.iterdir()] == ["p1.json"]
+
+
 class TestPermissionRequest:
     """The PermissionRequest hook: remote approve/deny through a response
     file. Every path that isn't an exact, matching answer must return None

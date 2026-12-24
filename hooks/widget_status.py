@@ -165,11 +165,26 @@ def load_existing(path):
     return data if isinstance(data, dict) else None
 
 
+REPLACE_TRIES = 10
+REPLACE_RETRY_SECONDS = 0.02
+
+
 def atomic_write(path, record):
+    """Windows refuses to replace a file while anyone has it open, and the widget
+    reads these every 2s. Giving up at once lost the update: a Stop that hit such
+    a moment left a finished session running for good."""
     STATUS_DIR.mkdir(parents=True, exist_ok=True)
     tmp_path = path.with_suffix(path.suffix + f".tmp{os.getpid()}")
     tmp_path.write_text(json.dumps(record, indent=2), encoding="utf-8")
-    os.replace(tmp_path, path)
+    for tries_left in reversed(range(REPLACE_TRIES)):
+        try:
+            os.replace(tmp_path, path)
+            return
+        except PermissionError:
+            if not tries_left:
+                tmp_path.unlink(missing_ok=True)
+                raise
+            time.sleep(REPLACE_RETRY_SECONDS)
 
 
 HISTORY_CSV_HEADERS = [
