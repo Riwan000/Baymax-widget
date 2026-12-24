@@ -13,9 +13,9 @@
     --mal: #00a86b; --mal-soft: rgba(0, 168, 107, .14); --text: #f0fdf4; --muted: #7fbaa1;
     --amber: #f59e0b; --red: #ef4444; --sky: #5eead4; --muted-strong: #a7f3d0;
     --primary: #00a86b;
-    --glass: rgba(6, 26, 20, .94); --glass-card: rgba(8, 51, 41, .86);
-    --glass-tab: rgba(8, 51, 41, .45); --glass-line: rgba(255, 255, 255, .08);
-    --glass-hi: transparent; --blur: blur(12px);
+    --glass: #061a14; --glass-card: #083026;
+    --glass-tab: #07251d; --glass-line: rgba(255, 255, 255, .08);
+    --glass-hi: transparent; --blur: none;
   }
   * { box-sizing: border-box; }
   html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
@@ -51,7 +51,7 @@
   nav button:hover, nav a:hover { color: var(--text); background-color: var(--glass-card); }
   nav button.active { color: var(--text); background: var(--glass-card); border-bottom-color: transparent; }
   main { padding: 0 22px 30px; }
-  .view { display: none; background: rgba(8, 51, 41, .38); border: 1px solid var(--glass-line); border-radius: 0 8px 8px 8px; padding: 18px; }
+  .view { display: none; background: #07241c; border: 1px solid var(--glass-line); border-radius: 0 8px 8px 8px; padding: 18px; }
   .view.active { display: block; }
   .grid { display: grid; gap: 14px; }
   .cards { grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); }
@@ -91,7 +91,7 @@
   .pill.agy { color: #5eead4; border-color: rgba(0, 168, 107, .45); background: rgba(0, 168, 107, .12); }
   .meta { color: var(--muted-strong); font-size: 12.5px; font-weight: 400; grid-column: 1 / -1; }
   .task { grid-column: 1 / -1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: #d1fae5; }
-  .alert { grid-column: 1 / -1; background: rgba(6, 26, 20, .85); border: 1px solid rgba(245, 158, 11, .45); border-radius: 6px; padding: 8px 10px;
+  .alert { grid-column: 1 / -1; background: #061d17; border: 1px solid rgba(245, 158, 11, .45); border-radius: 6px; padding: 8px 10px;
     font-family: Consolas, monospace; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: min(320px, 45vh); overflow: auto;
     /* Every character stays in the order it is run in; Hebrew or Arabic letters alone could swap a command's parts. */
     direction: ltr; unicode-bidi: isolate-override; }
