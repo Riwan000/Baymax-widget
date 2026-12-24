@@ -247,6 +247,7 @@ class PageView(QWebEngineView):
         self._retry.setInterval(3000)
         self._retry.timeout.connect(self._try_again)
         self._is_placeholder = False
+        self._when_shown = None
         self.loadStarted.connect(self._paint_backing)
         # Not loadFinished: it also says "failed" when a rafiq:// link is turned
         # down, and each click on one replaced the page with "Connecting...".
@@ -272,6 +273,9 @@ class PageView(QWebEngineView):
     def _on_visible_changed(self, is_visible):
         if is_visible:
             self._unload.stop()
+            action, self._when_shown = self._when_shown, None
+            if action:
+                action()
         else:
             self._unload.start()
 
@@ -280,7 +284,15 @@ class PageView(QWebEngineView):
         if not self.page().isVisible():
             self.page().setLifecycleState(QWebEnginePage.LifecycleState.Discarded)
 
+    def _is_unloaded(self):
+        return self.page().lifecycleState() == QWebEnginePage.LifecycleState.Discarded
+
     def open(self):
+        # Loading wakes an unloaded page behind the other one: it starts with
+        # no width, so it hides its side panel, and nothing unloads it again.
+        if self._is_unloaded() and not self.page().isVisible():
+            self._when_shown = self.open
+            return
         self._is_placeholder = False
         self.load(self._url)
 
@@ -292,6 +304,9 @@ class PageView(QWebEngineView):
     def show_notice(self, html):
         # Or a retry from before would put the outdated page over the notice.
         self._retry.stop()
+        if self._is_unloaded() and not self.page().isVisible():
+            self._when_shown = lambda: self.show_notice(html)
+            return
         self._show_placeholder(html)
 
     def show_offline(self):
@@ -314,9 +329,9 @@ class PageView(QWebEngineView):
 
 
 class MissionControlWindow(QMainWindow):
-    """The Workspace Console and Rafiq World, one shown at a time. Both stay
-    loaded, so going back and forth keeps the scroll position and the camera;
-    the hidden World sees that it is hidden and stops drawing."""
+    """The Workspace Console and Rafiq World, one shown at a time. The
+    other stays loaded, so going back and forth keeps the scroll position and
+    the camera; the hidden World stops drawing, and is unloaded after a while."""
 
     TITLE = "Workspace Console"
     _restart_done = Signal(bool)
