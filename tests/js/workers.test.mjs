@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 const context = new Proxy({}, {
-  get: (target, key) => (key in target ? target[key] : () => ({})),
+  get: (target, key) => (key in target ? target[key] : () => ({ addColorStop() {} })),
   set: (target, key, value) => { target[key] = value; return true; },
 });
 globalThis.document = { createElement: () => ({ getContext: () => context, style: {} }) };

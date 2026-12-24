@@ -27,6 +27,8 @@ export function parseGlb(buffer) {
     const from = start + (slice.byteOffset ?? 0) + byteOffset;
     const array = ARRAYS[componentType];
     const length = count * WIDTHS[type];
+    // A slice past the end is just shorter, and would draw as a shape with holes.
+    if (from + length * array.BYTES_PER_ELEMENT > buffer.byteLength) throw new Error("the .glb file is cut short");
     // Copied, so the rest of the file can be freed.
     const data = new array(buffer.slice(from, from + length * array.BYTES_PER_ELEMENT));
     return new THREE.BufferAttribute(data, WIDTHS[type], normalized);

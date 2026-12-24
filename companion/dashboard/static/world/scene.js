@@ -6,6 +6,7 @@ import { createIsland } from "./island.js";
 import { slotPlace, worldRadius } from "./layout.js";
 import { createMeadow } from "./meadow.js";
 import { STATE } from "./palette.js";
+import { loadRafiq } from "./rafiq.js";
 import { createSky } from "./sky.js";
 import { diffWorld, isActive } from "./state.js";
 import { createWorkers } from "./workers.js";
@@ -48,6 +49,7 @@ export function createScene(renderer, onChange) {
 
   const buildings = new Map();
   const workers = createWorkers(scene);
+  loadRafiq(onChange);
   const crates = createCrates(scene);
   // Sessions with no project stand on the plaza and need a label there.
   const plaza = { label: new THREE.Vector3(0, 3.6, 0) };
