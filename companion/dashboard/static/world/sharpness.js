@@ -5,10 +5,12 @@
 // moving picture, but everybody sees it stutter.
 
 export const LEVELS = [1, 0.75, 0.55];
-// Slower than about 36 frames per second.
-const SLOW = 0.028;
-// As fast as the screen goes, give or take: there may be room for more.
-const QUICK = 0.0185;
+// A refresh this late means the frame before it was too much for the PC. No
+// screen is this slow by itself.
+const LATE = 0.028;
+// This close to the screen's own pace there may be room for a finer level.
+const ON_TIME = 1.3;
+const SIXTY_HZ = 0.0185;
 // Enough frames to tell a slow PC from one hiccup.
 const SAMPLE = 4;
 // The steps of one turn of a mouse wheel are less than this apart.
@@ -19,30 +21,39 @@ export function createSharpness() {
   let level = 0;
   let moving = false;
   let still = 0;
-  let times = [];
+  let waits = [];
+  let refresh = Infinity;
 
-  // `dt` is how long the last frame took. Returns the share of full sharpness.
-  function next(dt, turning) {
-    if (!turning) {
-      still += dt;
-      if (moving && still < SETTLE) return LEVELS[level];
-      if (moving && times.length === SAMPLE && Math.max(...times) < QUICK) level = Math.max(0, level - 1);
-      moving = false;
-      times = [];
-      return 1;
-    }
-    still = 0;
-    // The first gap is how long the camera stood still, not a slow frame.
-    if (moving) times = [...times.slice(1 - SAMPLE), dt];
-    moving = true;
-    const typical = [...times].sort((a, b) => a - b)[SAMPLE / 2];
-    if (times.length === SAMPLE && typical > SLOW && level < LEVELS.length - 1) {
-      level += 1;
-      times = [];
-    }
-    return LEVELS[level];
+  function rest() {
+    const onTime = Math.max(SIXTY_HZ, refresh * ON_TIME);
+    if (moving && waits.length === SAMPLE && Math.max(...waits) <= onTime) level = Math.max(0, level - 1);
+    moving = false;
+    waits = [];
   }
 
-  // True while the picture still has to be drawn again in full.
-  return { next, pending: () => moving };
+  return {
+    // The share of full sharpness to draw the next frame at. `dt` is the time
+    // since the last one.
+    next(dt, turning) {
+      still = turning ? 0 : still + dt;
+      if (turning) moving = true;
+      else if (still >= SETTLE) rest();
+      return moving ? LEVELS[level] : 1;
+    },
+    // How long the screen's next refresh took to come after a drawn frame. Not
+    // the time between two drawn frames, as it first was: in a slow drag that
+    // is mostly waiting for the mouse, and it blurred the picture on a fast PC.
+    waited(seconds) {
+      if (!moving) return;
+      refresh = Math.min(refresh, seconds);
+      waits = [...waits.slice(1 - SAMPLE), seconds];
+      const typical = [...waits].sort((a, b) => a - b)[SAMPLE / 2];
+      if (waits.length < SAMPLE || typical <= LATE || level === LEVELS.length - 1) return;
+      level += 1;
+      waits = [];
+    },
+    // True while the picture still has to be drawn again in full. The page keeps
+    // asking for refreshes meanwhile, or there would be nothing to time.
+    pending: () => moving,
+  };
 }

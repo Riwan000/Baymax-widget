@@ -85,7 +85,7 @@ function start(renderer) {
   const stats = { frames: 0, polls: 0, labels: 0 };
 
   const wake = () => {
-    if (!pending) pending = requestAnimationFrame(frame);
+    if (!pending) pending = requestAnimationFrame(refresh);
   };
 
   const pickAt = (x, y) => {
@@ -161,8 +161,19 @@ function start(renderer) {
     wake();
   }
 
-  function frame(time) {
+  // Whether the last refresh drew something and asked for this one at once.
+  let drawn = false;
+  let lastRefresh = 0;
+  function refresh(time) {
     pending = 0;
+    if (drawn) sharpness.waited((time - lastRefresh) / 1000);
+    lastRefresh = time;
+    drawn = false;
+    frame(time);
+    drawn &&= pending !== 0;
+  }
+
+  function frame(time) {
     const visible = { hidden: document.hidden, focused: document.hasFocus() };
     const rate = frameRate({ ...visible, busy: true, turning });
     if (rate === null) return;
@@ -173,8 +184,9 @@ function start(renderer) {
     }
     const dt = Math.min((time - lastFrame) / 1000, MAX_STEP);
     lastFrame = time;
-    // In the background every frame is late on purpose.
-    screen.sharpen(fullRatio * sharpness.next(dt, turning && visible.focused));
+    const ratio = fullRatio * sharpness.next(dt, turning);
+    // Without a context nothing would be drawn over the picture this wipes.
+    if (!contextLost) screen.sharpen(ratio);
     turning = rig.update(dt);
     const drifting = cloudsMove({
       focused: visible.focused, sinceInput: (time - lastInput) / 1000, calm: motion.matches, eco: eco.isOn(),
@@ -184,6 +196,7 @@ function start(renderer) {
     renderer.render(world.scene, rig.camera);
     // A lost context renders nothing; keep the last good picture instead.
     if (!contextLost) screen.show();
+    drawn = true;
     stats.labels = labels.update({
       places: world.labelled(), heads: world.workers.heads(), hiddenAt: world.workers.hiddenAt, camera: rig.camera,
       width: view.clientWidth, height: view.clientHeight, covered: panelWidth(), picked: new Set([hovered, selected]),
