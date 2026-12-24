@@ -1,14 +1,24 @@
 """Entry point: always-on-top widget showing live Claude Code CLI sessions."""
 
+import importlib
 import logging
 from pathlib import Path
 import sys
+import time
 import winsound
 
 from PySide6.QtCore import QLockFile, QProcess, Qt, QTimer
 from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
+import widget_control
+
+# Before the rest is imported: a file saved while this loads must count as newer
+# than what is running, or the keeper would never notice it.
+SOURCE_STAMP = widget_control.source_stamp()
+
+import handover
+import permission_delivery
 import status_store
 from logging_setup import RepeatFailureLogger, configure_logging
 from ui.avatar_window import AvatarWindow
@@ -21,8 +31,11 @@ from ui.todo_window import TodoWindow
 
 logger = logging.getLogger("rafiq.app")
 POLL_INTERVAL_MS = 2000
+# Past the hooks' own 120s limit nobody waits for the answer any more.
+MAX_PERMISSION_WAIT_SECONDS = 130
 LOCK_PATH = status_store.STATUS_DIR / "_widget.lock"
-FOCUS_SCRIPT_PATH = Path(__file__).resolve().parent / "focus_session.ps1"
+PROJECT_DIR = Path(__file__).resolve().parent
+FOCUS_SCRIPT_PATH = PROJECT_DIR / "focus_session.ps1"
 
 
 TRAY_COLOR_OK = "#00a86b"
@@ -41,55 +54,9 @@ def make_tray_icon(color=TRAY_COLOR_OK):
     return QIcon(pixmap)
 
 
-def quit_if_idle(app):
-    """Closes the widget once no session status file remains - it exists
-    only to show live Claude Code sessions, so once the last one's
-    SessionEnd hook removes its file there's nothing left to display.
-    Runs off the same poll timer as window.refresh(); QApplication.quit()
-    is a no-op if the app is already quitting."""
-    if not status_store.get_sessions():
-        app.quit()
-
-
-def main():
-    from companion.dashboard.icon import (
-        COMPANION_APP_ID,
-        ensure_windows_shortcuts,
-        make_rafiq_icon,
-        set_process_app_id,
-    )
-
-    set_process_app_id(COMPANION_APP_ID)
-
-    configure_logging()
-    app = QApplication(sys.argv)
-    app.setApplicationName("Workspace Monitor")
-    app.setQuitOnLastWindowClosed(False)
-
-    try:
-        app.setWindowIcon(make_rafiq_icon())
-        ensure_windows_shortcuts()
-    except Exception:
-        logger.exception("Failed to set app icon")
-
-    # One widget at a time: a second launch (e.g. from a startup shortcut
-    # while one is already running) would silently show two overlapping
-    # copies, one of which may be running stale code. QLockFile self-heals
-    # if the previous owner crashed without releasing the lock.
-    status_store.STATUS_DIR.mkdir(parents=True, exist_ok=True)
-    lock = QLockFile(str(LOCK_PATH))
-    lock.setStaleLockTime(0)  # 0 = a lock from a dead process is always reclaimable
-    if not lock.tryLock(100):
-        print("Claude Sessions widget is already running.", file=sys.stderr)
-        sys.exit(0)
-
-    # Initialize SQLite memory
-    try:
-        from companion.brain import memory
-        memory.init_db()
-    except Exception:
-        logger.exception("Memory database init failed; companion memory disabled")
-
+def start_services(proactive_queue, seen_alerts):
+    """The background threads. Started only by the widget that holds the lock:
+    two of them would fight over the Telegram bot and the dashboard's port."""
     # Launch background Telegram bridge thread if configured
     try:
         import asyncio
@@ -155,7 +122,7 @@ def main():
                             await asyncio.sleep(2)
                             target_id = config.load_config().get("allowed_user_id")
                         tg_logger.info("Starting SessionWatcher for User ID %s", target_id)
-                        watcher = SessionWatcher(t_app.bot, target_id)
+                        watcher = SessionWatcher(t_app.bot, target_id, seen_alerts)
                         await watcher.run_loop(poll_interval=2.0)
                     except Exception:
                         tg_logger.exception("Telegram bridge stopped")
@@ -172,7 +139,7 @@ def main():
     # Launch background Mission Control Web API server
     try:
         from companion.dashboard.server import start_in_thread
-        start_in_thread(log=logging.getLogger("rafiq.dashboard").info)
+        start_in_thread(log=logging.getLogger("rafiq.dashboard").info, keep_trying=True)
     except Exception:
         logger.exception("Dashboard startup failed; Mission Control disabled")
 
@@ -189,9 +156,7 @@ def main():
     # Off unless config.json enables it. It runs on its own thread, so it hands
     # suggestions to a plain queue that the GUI poll timer drains - that keeps
     # every tray/widget touch on the GUI thread without a cross-thread Qt signal.
-    import queue as _queue
     from companion import proactive as _proactive
-    proactive_queue = _queue.Queue()
 
     def _proactive_idle_provider():
         try:
@@ -215,10 +180,91 @@ def main():
     except Exception:
         logger.exception("Proactive loop startup failed; proactive suggestions disabled")
 
+
+def preload_services():
+    """Imports what start_services() needs while the old widget is still there.
+    It takes seconds, and also proves that the new code can be imported."""
+    for name in (
+        "companion.proactive", "companion.session_learner",
+        "companion.dashboard.server", "companion.telegram_bridge.bot",
+        "companion.telegram_bridge.watcher",
+    ):
+        try:
+            importlib.import_module(name)
+        except ModuleNotFoundError as exc:
+            # The dashboard's and the bridge's libraries are optional. A missing
+            # module of our own is a broken update.
+            missing = (exc.name or "").partition(".")[0]
+            if missing in ("", "companion", "ui") or (PROJECT_DIR / f"{missing}.py").exists():
+                raise
+
+
+def restore_state(inherited, window, avatar):
+    try:
+        avatar.restore_position(inherited.get("avatar") or {})
+        window._token_warned.update(inherited.get("token_warned") or ())
+        window._prev_statuses.update(inherited.get("statuses") or {})
+        handover.restore_counters(inherited.get("counters") or {})
+        # Or his first moment on screen says there are no sessions.
+        avatar.set_sessions(status_store.get_sessions())
+    except Exception:
+        # Written by another version. Defaults are better than no widget.
+        logger.exception("Restoring the previous widget's state failed")
+
+
+def main():
+    from companion.dashboard.icon import (
+        COMPANION_APP_ID,
+        ensure_windows_shortcuts,
+        make_rafiq_icon,
+        set_process_app_id,
+    )
+
+    # Also covers the login entry and the hooks: off means off until the Console
+    # switches it on again.
+    if widget_control.is_off():
+        print("Rafiq is switched off. Turn him on in the Workspace Console.", file=sys.stderr)
+        sys.exit(0)
+
+    is_takeover = "--takeover" in sys.argv[1:]
+    set_process_app_id(COMPANION_APP_ID)
+
+    configure_logging()
+    app = QApplication(sys.argv)
+    app.setApplicationName("Workspace Monitor")
+    app.setQuitOnLastWindowClosed(False)
+
+    try:
+        app.setWindowIcon(make_rafiq_icon())
+        ensure_windows_shortcuts()
+    except Exception:
+        logger.exception("Failed to set app icon")
+
+    # One widget at a time: a second launch (e.g. from a startup shortcut
+    # while one is already running) would silently show two overlapping
+    # copies, one of which may be running stale code. QLockFile self-heals
+    # if the previous owner crashed without releasing the lock.
+    status_store.STATUS_DIR.mkdir(parents=True, exist_ok=True)
+    lock = QLockFile(str(LOCK_PATH))
+    lock.setStaleLockTime(0)  # 0 = a lock from a dead process is always reclaimable
+    # A takeover asks for the lock once everything has loaded, further down.
+    if not is_takeover and not lock.tryLock(100):
+        print("Claude Sessions widget is already running.", file=sys.stderr)
+        sys.exit(0)
+
+    # Initialize SQLite memory
+    try:
+        from companion.brain import memory
+        memory.init_db()
+    except Exception:
+        logger.exception("Memory database init failed; companion memory disabled")
+
+    import queue as _queue
+    proactive_queue = _queue.Queue()
+
     window = MainWindow()
     avatar = AvatarWindow()
     window.set_anchor_avatar(avatar)
-    avatar.show()
 
     # To-do list: opt-in, and only built when enabled so a disabled config
     # costs nothing and adds no tray clutter.
@@ -596,15 +642,28 @@ def main():
 
     menu.addSeparator()
 
-    quit_action = QAction("Quit")
-    quit_action.triggered.connect(app.quit)
-    menu.addAction(quit_action)
+    # Not "Quit": the keeper would bring him straight back. The switch is in the
+    # Console, which can also turn him on again.
+    off_action = QAction("Turn Off in Console…")
+    off_action.triggered.connect(open_mission_control)
+    menu.addAction(off_action)
 
     tray.setContextMenu(menu)
     tray.activated.connect(
         lambda reason: toggle_visibility() if reason == QSystemTrayIcon.Trigger else None
     )
+
+    # The windows and imports, which take longest and break most often, are done.
+    # What follows needs the lock; if it fails, the old widget takes that back.
+    inherited = {}
+    if is_takeover:
+        preload_services()
+        inherited = handover.request_takeover(lock)
+        restore_state(inherited, window, avatar)
+
     tray.show()
+    seen_alerts = {kind: set(keys) for kind, keys in inherited.get("seen_alerts", {}).items()}
+    start_services(proactive_queue, seen_alerts)
 
     if todo_enabled and todo_window is not None:
         # Global quick capture: add a task without bringing up any window.
@@ -687,13 +746,14 @@ def main():
         except Exception:
             logger.exception("Session/todo linking failed")
 
+    latest = {"sessions": []}
+
     def on_poll():
         sessions = window.refresh()
+        latest["sessions"] = sessions
         link_todos_to_sessions(sessions)
         if avatar_action.isChecked():
             avatar.set_sessions(sessions)
-        else:
-            quit_if_idle(app)
 
         # Surface at most one proactive suggestion per poll. Drained here, on
         # the GUI thread, because that is where the tray lives.
@@ -785,6 +845,97 @@ def main():
     timer = QTimer()
     timer.timeout.connect(on_poll)
     timer.start(POLL_INTERVAL_MS)
+
+    # As late as possible: until this one reports, the old one is still standing
+    # in the same place.
+    if inherited.get("avatar_mode", True):
+        avatar.show()
+    else:
+        avatar_action.setChecked(False)
+    if inherited.get("window_visible") and not window.isVisible():
+        toggle_visibility()
+    if inherited.get("todo_visible") and todo_window is not None:
+        todo_window.refresh()
+        todo_window.show()
+    if inherited.get("water_toast_visible"):
+        hydration_toast.show_reminder(water_count=inherited["counters"]["ergonomics"]["water_count"])
+
+    # An update waits for these: it would throw away a click on Approve, or
+    # what is being typed or dragged.
+    permission_wait = {"since": None}
+
+    def is_busy():
+        # From the last poll: this is asked several times a second.
+        waiting = any(permission_delivery.is_remotely_answerable(s) for s in latest["sessions"])
+        if not waiting:
+            permission_wait["since"] = None
+        elif permission_wait["since"] is None:
+            permission_wait["since"] = time.monotonic()
+        # A hook that crashed leaves its request on disk; nobody listens any more.
+        elif time.monotonic() - permission_wait["since"] > MAX_PERMISSION_WAIT_SECONDS:
+            waiting = False
+        popup = _perm_state["popup"]
+        bar = skydive_state["bar"]
+        return bool(
+            waiting
+            or (popup is not None and popup.isVisible())
+            or (bar is not None and bar.isVisible())
+            or (todo_window is not None and todo_window.input_frame.isVisible())
+            or app.activeModalWidget() is not None
+            or app.activePopupWidget() is not None
+            or avatar._is_dragging
+        )
+
+    def collect_state():
+        return {
+            "avatar": avatar.export_position(),
+            "avatar_mode": avatar_action.isChecked(),
+            "window_visible": window.isVisible(),
+            "todo_visible": todo_window is not None and todo_window.isVisible(),
+            "water_toast_visible": hydration_toast.isVisible(),
+            "token_warned": sorted(window._token_warned),
+            "statuses": dict(window._prev_statuses),
+            "seen_alerts": {kind: list(keys) for kind, keys in seen_alerts.items()},
+            "counters": handover.collect_counters(),
+        }
+
+    shown_before = {}
+
+    def let_go():
+        # The successor registers the same hotkeys and shows its own icon.
+        timer.stop()
+        for hotkey in (todo_hotkey, skydive_state["hotkey"]):
+            if hotkey is not None:
+                hotkey.unregister()
+        tray.hide()
+        shown_before["window"] = window.isVisible()
+        shown_before["todo"] = todo_window is not None and todo_window.isVisible()
+        window.hide()
+        hydration_toast.hide()
+        if todo_window is not None:
+            todo_window.hide()
+        # Standing still: the successor appears where he was when he let go.
+        avatar.set_paused(True)
+
+    def take_back():
+        for hotkey in (todo_hotkey, skydive_state["hotkey"]):
+            if hotkey is not None:
+                hotkey.register()
+        tray.show()
+        avatar.set_paused(False)
+        if shown_before["window"]:
+            toggle_visibility()
+        if shown_before["todo"]:
+            todo_window.show()
+        timer.start(POLL_INTERVAL_MS)
+
+    responder = handover.HandoverResponder(
+        app, lock, SOURCE_STAMP, is_busy, collect_state, let_go, take_back
+    )
+    responder.start()
+    # From inside the event loop, so everything above has worked: on this word
+    # the old widget leaves for good.
+    QTimer.singleShot(0, lambda: handover.announce_running(SOURCE_STAMP))
 
     if todo_hotkey is not None:
         app.aboutToQuit.connect(todo_hotkey.unregister)

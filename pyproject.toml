@@ -75,7 +75,7 @@ Issues = "https://github.com/Riwan000/Rafiq-widget/issues"
 # The project runs from a checkout (install.py wires hooks by absolute path),
 # so this is a source-distribution manifest, not a wheel layout. Keep py
 # packages discoverable for tooling that introspects them.
-py-modules = ["app", "status_store", "permission_delivery", "logging_setup",
+py-modules = ["app", "handover", "keeper", "widget_control", "status_store", "permission_delivery", "logging_setup",
               "claude_quota", "openrouter_credits", "recent_projects",
               "opencode_sessions", "generate_screenshot"]
 

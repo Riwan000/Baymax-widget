@@ -431,6 +431,9 @@ def spawn_widget():
     on the real desktop. NO_SPAWN_ENV is how such runs opt out."""
     if os.environ.get(NO_SPAWN_ENV):
         return
+    # Written by widget_control.turn_off(), when Rafiq is switched off in the Console.
+    if (STATUS_DIR / "_off").exists():
+        return
     if not WIDGET_PYTHONW.exists() or not WIDGET_APP.exists():
         return
     subprocess.Popen(

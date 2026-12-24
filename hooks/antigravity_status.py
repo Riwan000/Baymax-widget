@@ -600,6 +600,9 @@ def spawn_widget():
     if os.environ.get("WIDGET_NO_SPAWN"):
         return
     try:
+        # See widget_status.spawn_widget.
+        if (STATUS_DIR / "_off").exists():
+            return
         if not WIDGET_PYTHONW.exists() or not WIDGET_APP.exists():
             return
         flags = 0

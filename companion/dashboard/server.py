@@ -49,8 +49,10 @@ import json
 import os
 from pathlib import Path
 import secrets
+import socket
 import sys
 import threading
+import time
 from urllib.parse import parse_qs
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -63,6 +65,7 @@ from pydantic import BaseModel, Field
 
 import permission_delivery
 import status_store
+import widget_control
 from companion import personal_os, personal_os_llm, world_sources
 from companion.brain import knowledge, memory
 from companion.dashboard import DEFAULT_PORT
@@ -187,6 +190,10 @@ WORLD_ASSET_HEADERS = {
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "no-referrer",
 }
+
+
+class PowerIn(BaseModel):
+    on: bool
 
 
 class FatigueIn(BaseModel):
@@ -423,6 +430,9 @@ def allowed_origins(port):
     return frozenset(f"http://{h}" for h in allowed_hosts(port))
 
 
+PORT_RETRY_SECONDS = 1
+
+
 class LocalOnlyGuard:
     """Pure ASGI middleware (not BaseHTTPMiddleware, which buffers and breaks
     the SSE stream's disconnect handling). See the module docstring for why
@@ -560,6 +570,20 @@ def create_app(port=None, token=None):
     @app.get("/api/ping")
     def ping():
         return {"ok": True, "service": "rafiq-mission-control", "source": SOURCE_HASH}
+
+    @app.get("/api/power")
+    def power():
+        return {"on": not widget_control.is_off()}
+
+    @app.post("/api/power")
+    def set_power(body: PowerIn):
+        # Only a mark on disk. The widget and its keeper look for it and leave by
+        # themselves, after this answer has been sent.
+        if body.on:
+            widget_control.turn_on()
+        else:
+            widget_control.turn_off()
+        return {"on": body.on}
 
     @app.get("/api/snapshot")
     def snapshot():
@@ -1030,31 +1054,67 @@ def get_port():
         return DEFAULT_PORT
 
 
-def start_in_thread(port=None, log=None):
+def port_is_free(port):
+    """Asked before building the whole app again on every retry."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        try:
+            probe.bind(("127.0.0.1", port))
+        except OSError:
+            return False
+    return True
+
+
+def start_in_thread(port=None, log=None, keep_trying=False, serve_while=None):
     """Starts the server on a daemon thread. Never raises: if the port is
-    busy or uvicorn fails, the widget keeps running without the dashboard."""
+    busy or uvicorn fails, the widget keeps running without the dashboard.
+
+    `keep_trying` waits for the port instead: the widget being replaced still
+    has it for a moment, and a Console opened while Rafiq was off has it for as
+    long as he stays off. That window passes `serve_while`, and gives the port
+    back when it turns false: only the widget knows the day's counts."""
     import uvicorn
 
     port = port or get_port()
 
+    def _serve():
+        config = uvicorn.Config(
+            create_app(port=port),
+            host="127.0.0.1",
+            port=port,
+            log_config=None,  # pythonw has no stdout; default logging would crash
+            access_log=False,
+            lifespan="off",
+        )
+        server = uvicorn.Server(config)
+        server.install_signal_handlers = lambda: None
+        if serve_while is not None:
+            threading.Thread(target=_stop_when_done, args=(server,), daemon=True).start()
+        try:
+            server.run()
+        except SystemExit:
+            # How uvicorn reports that it couldn't bind.
+            pass
+
+    def _stop_when_done(server):
+        while serve_while():
+            time.sleep(PORT_RETRY_SECONDS)
+        # Forced, because an open page's event stream never ends by itself.
+        server.should_exit = server.force_exit = True
+
     def _run():
         try:
             memory.init_db()
-            config = uvicorn.Config(
-                create_app(port=port),
-                host="127.0.0.1",
-                port=port,
-                log_config=None,  # pythonw has no stdout; default logging would crash
-                access_log=False,
-                lifespan="off",
-            )
-            server = uvicorn.Server(config)
-            server.install_signal_handlers = lambda: None
-            if log:
-                log(f"Mission Control serving on http://127.0.0.1:{port}")
-            server.run()
-            if log:
-                log("Mission Control server exited (port busy?)")
+            while True:
+                may_serve = serve_while is None or serve_while()
+                if not keep_trying or (may_serve and port_is_free(port)):
+                    if log:
+                        log(f"Mission Control serving on http://127.0.0.1:{port}")
+                    _serve()
+                    if log:
+                        log("Mission Control server exited (port busy?)")
+                if not keep_trying:
+                    return
+                time.sleep(PORT_RETRY_SECONDS)
         except Exception as e:
             if log:
                 log(f"Mission Control failed: {e}")

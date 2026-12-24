@@ -7,6 +7,9 @@ $ProjectRoot = (Resolve-Path "$PSScriptRoot\..").Path
 $PythonwExe = Join-Path $ProjectRoot ".venv\Scripts\pythonw.exe"
 $AppScript = Join-Path $ProjectRoot "app.py"
 
+# Starting him by hand also switches him back on.
+Remove-Item -Path (Join-Path $HOME ".claude\widget-status\_off") -Force -ErrorAction SilentlyContinue
+
 # Clean up stale locks if process not running
 $LockPath = Join-Path $HOME ".claude\widget-status\_widget.lock"
 if (Test-Path $LockPath) {

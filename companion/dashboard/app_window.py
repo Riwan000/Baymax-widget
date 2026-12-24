@@ -57,7 +57,8 @@ from PySide6.QtWidgets import QApplication, QMainWindow, QStackedWidget
 import status_store
 from logging_setup import LOG_PATH, configure_logging
 from permission_delivery import is_remotely_answerable
-from companion.dashboard.server import SOURCE_HASH, get_port
+import widget_control
+from companion.dashboard.server import SOURCE_HASH, get_port, start_in_thread
 from companion.dashboard.icon import (
     MISSION_CONTROL_APP_ID,
     apply_window_taskbar_identity,
@@ -112,17 +113,25 @@ def server_is_stale(port):
     return bool(info) and info.get("source") != SOURCE_HASH
 
 
-def ensure_server(port):
-    """Uses the daemon's server if it's up, otherwise starts one in-process."""
-    if server_alive(port):
-        return
-    from companion.dashboard.server import start_in_thread
+def serve_while_off(port):
+    start_in_thread(port, log=logger.info, keep_trying=True, serve_while=widget_control.is_off)
 
-    start_in_thread(port)
+
+def ensure_server(port):
+    """Uses the daemon's server if it's up, otherwise starts one in-process.
+    True if that one goes on serving whenever Rafiq is off."""
+    if server_alive(port):
+        return False
+    is_off = widget_control.is_off()
+    if is_off:
+        serve_while_off(port)
+    else:
+        start_in_thread(port)
     for _ in range(40):
         if server_alive(port, timeout=0.3):
-            return
+            break
         time.sleep(0.1)
+    return is_off
 
 
 PLACEHOLDER_HTML = """<html><title>Workspace Console</title><body style="background:#061a14;color:#7fbaa1;font-family:Segoe UI,sans-serif;
@@ -152,14 +161,15 @@ UPDATE_FAILED_HTML = PLACEHOLDER_HTML.format(
     title="Rafiq couldn't update itself",
     body='''<p style="margin-top:20px"><a href="rafiq://restart" style="display:inline-block;padding:9px 18px;
 background:#00a86b;color:#f0fdf4;font-weight:600;text-decoration:none;border-radius:6px">Try again</a></p>
-<p style="font-size:13px;margin-top:16px">If that doesn't help, right-click the tray icon → <b>Quit</b>,
-then start Rafiq again.</p>''',
+<p style="font-size:13px;margin-top:16px">If that doesn't help, run <b>scripts\\stop_rafiq.ps1</b>
+and then <b>scripts\\start_rafiq.ps1</b>.</p>''',
 )
 
 RESTART_WAIT_SECONDS = 30
 MAX_LAUNCHES = 2
 RELAUNCH_DELAY_SECONDS = 1
 PENDING_CHECK_MS = 1000
+OFF_CHECK_MS = 500
 # Past the hooks' own 120s limit nobody is listening for the answer any more. A
 # hook that crashed leaves its request on disk, and must not block updates.
 MAX_PENDING_WAIT_SECONDS = 130
@@ -231,6 +241,16 @@ def restart_stale_daemon(port):
     widget is already gone by then, so giving up leaves the user with none. One
     that is still running is only waited for, since it holds the widget's lock
     and a second copy would just exit."""
+    if widget_control.keeper_is_running():
+        # It replaces the widget itself, without losing the day's counts, or has
+        # kept the old one because the new one doesn't start. Ending that would
+        # leave the user with none. Its own older page works until then.
+        deadline = time.monotonic() + RESTART_WAIT_SECONDS
+        while time.monotonic() < deadline:
+            if server_alive(port, timeout=0.3):
+                return True
+            time.sleep(0.2)
+        return False
     if not stop_stale_daemon(port):
         return False
     process = _launch_widget()
@@ -374,7 +394,7 @@ class MissionControlWindow(QMainWindow):
     TITLE = "Workspace Console"
     _restart_done = Signal(bool)
 
-    def __init__(self, port, stale=False):
+    def __init__(self, port, stale=False, is_serving=False):
         super().__init__()
         self.port = port
         self.setWindowTitle(self.TITLE)
@@ -387,6 +407,7 @@ class MissionControlWindow(QMainWindow):
         # What every page shows instead of itself while the service is replaced.
         self._notice = None
         self._is_updating = False
+        self._is_serving = is_serving
         self._restart_done.connect(self._on_restart_done)
         console = self._add_page("console")
         if stale:
@@ -399,6 +420,20 @@ class MissionControlWindow(QMainWindow):
         if geo is None or not self.restoreGeometry(geo):
             self.resize(1280, 820)
         self._apply_taskbar_identity()
+
+        self._off_timer = QTimer(self)
+        self._off_timer.timeout.connect(self._serve_while_off)
+        self._off_timer.start(OFF_CHECK_MS)
+
+    def _serve_while_off(self):
+        """The pages come from the widget. Once it is switched off this window
+        serves them itself, or the switch to turn it on again would be gone."""
+        if self._is_serving or self._is_updating or not widget_control.is_off():
+            return
+        if server_alive(self.port, timeout=0.3):
+            return
+        self._is_serving = True
+        serve_while_off(self.port)
 
     def _add_page(self, name):
         view = PageView(self, self.port, PAGE_PATHS[name])
@@ -527,9 +562,10 @@ def main():
         app.setWindowIcon(QIcon(make_rafiq_pixmap()))
 
     port = get_port()
-    ensure_server(port)
+    is_serving = ensure_server(port)
+    is_stale = server_is_stale(port) and not widget_control.keeper_is_running()
 
-    window = MissionControlWindow(port, stale=server_is_stale(port))
+    window = MissionControlWindow(port, stale=is_stale, is_serving=is_serving)
     instance_server.newConnection.connect(
         lambda: (instance_server.nextPendingConnection(), window.bring_to_front())
     )

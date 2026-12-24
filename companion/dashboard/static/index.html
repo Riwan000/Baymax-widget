@@ -144,6 +144,7 @@
     <div class="sub" id="clock">—</div>
   </div>
   <div class="live" style="margin-left:auto"><span class="dot" id="liveDot"></span><span id="liveText">Connecting…</span></div>
+  <button class="btn ghost sm" id="power" role="switch" aria-checked="true" disabled>Rafiq: …</button>
 </header>
 
 <nav>
@@ -389,7 +390,7 @@
 <script>
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
-const TOKEN = document.querySelector('meta[name="rafiq-token"]').content;
+let TOKEN = document.querySelector('meta[name="rafiq-token"]').content;
 const api = async (path, opts = {}) => {
   const r = await fetch(path, { ...opts, headers: { "Content-Type": "application/json", "X-Rafiq-Token": TOKEN, ...(opts.headers || {}) } });
   if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.statusText);
@@ -621,8 +622,45 @@ function connect() {
     renderSessions(d.sessions);
     if (d.system) renderSystem(d.system);
   };
-  es.onerror = () => { $("liveDot").classList.remove("on"); $("liveText").textContent = "Reconnecting…"; };
+  es.onerror = () => { $("liveDot").classList.remove("on"); $("liveText").textContent = "Reconnecting…";
+    // Closed for good means refused: another process answers now, with a new token.
+    if (es.readyState === EventSource.CLOSED) setTimeout(renew, 500);
+  };
 }
+
+// The widget is replaced on every update. Reloading brings the page that goes
+// with the new one, but not over something half typed: then only the token is
+// renewed, so it can still be sent.
+async function renew() {
+  try {
+    const page = new DOMParser().parseFromString(await (await fetch("/")).text(), "text/html");
+    const token = page.querySelector('meta[name="rafiq-token"]')?.content;
+    if (!token) throw new Error("no token");
+    const typed = [...document.querySelectorAll("input, textarea")].some(i => i.value !== i.defaultValue);
+    if (!typed) return location.reload();
+    TOKEN = token;
+    connect(); loadPower();
+  } catch { setTimeout(renew, 1000); }
+}
+
+function showPower(on) {
+  const b = $("power");
+  b.disabled = false;
+  b.setAttribute("aria-checked", String(on));
+  b.textContent = on ? "Rafiq: On" : "Rafiq: Off";
+  b.title = on ? "Turn Rafiq off. He stays off until you turn him on here." : "Turn Rafiq on";
+}
+async function loadPower() {
+  try { showPower((await api("/api/power")).on); } catch { /* renew() asks again */ }
+}
+$("power").onclick = async () => {
+  const on = $("power").getAttribute("aria-checked") !== "true";
+  $("power").disabled = true;
+  try {
+    showPower((await api("/api/power", { method: "POST", body: JSON.stringify({ on }) })).on);
+    toast(on ? "Rafiq is on his way" : "Rafiq is off");
+  } catch (e) { showPower(!on); toast(e.message); }
+};
 
 function renderSystem(sys) {
   if (!sys || !sys.cpu) return;
@@ -1024,7 +1062,7 @@ if (!/QtWebEngine/.test(navigator.userAgent)) $("openWorld").href = "/world";
 setInterval(tickTimers, 1000);  // tick running timers in place between snapshots
 setInterval(loadHealth, 60000);
 setInterval(loadTodos, 30000);  // picks up tasks added from the widget, hotkey or Telegram
-connect(); loadHealth(); loadHistory(); loadTodos();
+connect(); loadPower(); loadHealth(); loadHistory(); loadTodos();
 </script>
 </body>
 </html>

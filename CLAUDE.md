@@ -38,6 +38,8 @@ appended by `status_store.get_sessions()`. It must stay a pure reader - a
 locked or reshaped database yields no OpenCode rows and must never raise into
 the widget's own hook-driven list.
 
+4. `keeper.py` - restarts the widget when it ends, and starts `app.py --takeover` when the source changes (`handover.py` has the protocol, `widget_control.py` what they share). `_off` in the status directory stops both; only the Console and the start/stop scripts change it. **Saving a source file therefore updates the live widget** within seconds, if this checkout is the one it runs from.
+
 `status_store.py` is imported only by the UI side. `focus_session.ps1` is
 spawned on row click to foreground a session's terminal or window.
 
@@ -75,6 +77,14 @@ The timeout cleanup keeps `updatedAt` unchanged for the same reason (Telegram
 dedupes on it). Never reintroduce typing
 (SendKeys) as an approval path - it can hit the wrong tab or window.
 
+**In `app.py`, everything that can fail to build comes before
+`request_takeover()`, and everything only one process may own (tray icon,
+hotkeys, dashboard port, Telegram) comes after it.** The old widget only leaves after
+`announce_running()`, sent from inside the event loop; until then it takes the
+lock back if the new one dies. Keep that call last. State kept only in memory is lost
+on every update unless `collect_state()` passes it on. `keeper.py` and
+`widget_control.py` stay stdlib-only (plus `logging_setup`).
+
 **Windows-only, deliberately.** `winreg`, the Toolhelp32 process walk, and the
 `AttachThreadInput` focus dance have no cross-platform equivalent here. Don't
 add portability shims without asking.
@@ -88,7 +98,8 @@ point, so a new field means editing both sides plus the writer in
 `hooks/widget_status.py`.
 
 Files starting with `_` in the status directory are infrastructure, not
-sessions: `_widget.lock`, `_window.json`, `_focus.log`,
+sessions: `_widget.lock`, `_keeper.lock`, `_off`, `_running.json`,
+`_takeover.json`, `_takeover_reply.json`, `_handover.json`, `_window.json`, `_focus.log`,
 `_perm_response_<session>_<requestId>.json`. `get_sessions()` and
 `clear_finished()` skip them by prefix — anything new you drop in that
 directory must follow the same convention or it'll be parsed as a session.

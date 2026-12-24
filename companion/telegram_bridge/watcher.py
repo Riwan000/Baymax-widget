@@ -130,13 +130,17 @@ def request_buttons(session, can_approve):
 
 
 class SessionWatcher:
-    def __init__(self, bot, target_chat_id):
+    def __init__(self, bot, target_chat_id, seen=None):
+        """`seen` holds what was already reported, as {kind: set}. The widget
+        passes it on when it is replaced by a newer one, which would otherwise
+        send every open alert again."""
+        seen = {} if seen is None else seen
         self.bot = bot
         self.chat_id = target_chat_id
         self._running = False
-        self._seen_permissions = set()
-        self._seen_completions = set()
-        self._last_context_warnings = set()
+        self._seen_permissions = seen.setdefault("permissions", set())
+        self._seen_completions = seen.setdefault("completions", set())
+        self._last_context_warnings = seen.setdefault("contexts", set())
 
     async def poll_once(self):
         """Single check of status_store sessions.

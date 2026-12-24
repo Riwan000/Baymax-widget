@@ -93,6 +93,12 @@ def _c(key):
     return col
 
 
+AVATAR_STATES = (
+    "in_box_sleeping", "inflating_out", "waddling", "working", "permission",
+    "walking_to_box", "deflating_in",
+)
+
+
 class AvatarWindow(QWidget):
     clicked = Signal()
     permission_clicked = Signal(list)  # emits all sessions currently in permission state
@@ -194,6 +200,27 @@ class AvatarWindow(QWidget):
         self._sessions = sessions or []
         self._evaluate_state()
         self._sync_anim_timer()
+
+    def export_position(self):
+        return {
+            "x": self._screen_x, "y": self._ground_y, "home_x": self._home_x,
+            "dir": self._dir, "state": self._state, "progress": self._transition_prog,
+        }
+
+    def restore_position(self, position):
+        """Carries on where the widget this one replaces left off, instead of
+        climbing out of the box again after every update."""
+        if position.get("state") not in AVATAR_STATES:
+            return
+        self._state = position["state"]
+        self._transition_prog = float(position["progress"])
+        self._dir = -1 if position["dir"] < 0 else 1
+        self._home_x = float(position["home_x"])
+        self._screen_x = min(max(float(position["x"]), self._min_x), self._max_x)
+        self._ground_y = float(position["y"])
+        self._last_moved_x = int(round(self._screen_x))
+        self._last_moved_y = int(round(self._ground_y))
+        self.move(self._last_moved_x, self._last_moved_y)
 
     def set_skydive_status(self, active, text="", awaiting_confirm=False):
         """Syncs active Skydive co-pilot state into Rafiq's animation & bubble."""

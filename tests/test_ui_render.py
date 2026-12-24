@@ -817,40 +817,6 @@ class TestTaskElision:
         row.deleteLater()
 
 
-class TestQuitIfIdle:
-    def test_quits_when_no_sessions_remain(self, status_dir):
-        import app as app_module
-
-        class FakeApp:
-            def __init__(self):
-                self.quit_called = False
-
-            def quit(self):
-                self.quit_called = True
-
-        fake_app = FakeApp()
-        app_module.quit_if_idle(fake_app)
-
-        assert fake_app.quit_called is True
-
-    def test_does_not_quit_while_sessions_remain(self, status_dir):
-        import app as app_module
-
-        write_session(status_dir, "alpha", "running")
-
-        class FakeApp:
-            def __init__(self):
-                self.quit_called = False
-
-            def quit(self):
-                self.quit_called = True
-
-        fake_app = FakeApp()
-        app_module.quit_if_idle(fake_app)
-
-        assert fake_app.quit_called is False
-
-
 class TestTrayIcon:
     def test_colors_reflect_state(self, qapp):
         import app as app_module

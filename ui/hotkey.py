@@ -91,6 +91,10 @@ class GlobalHotkey(QAbstractNativeEventFilter):
             logger.warning("Global hotkey spec %r is invalid; shortcut disabled", spec)
             return
         self._mods, self._vk = parsed
+        self._spec = spec
+        self.register()
+
+    def register(self):
         try:
             if self._hwnd is None:
                 self._hwnd = ctypes.windll.user32.GetActiveWindow()
@@ -101,7 +105,7 @@ class GlobalHotkey(QAbstractNativeEventFilter):
             user32.RegisterHotKey.restype = wintypes.BOOL
             ok = user32.RegisterHotKey(self._hwnd, self._hotkey_id, self._mods, self._vk)
             if not ok:
-                logger.warning("Could not register global hotkey %r (already in use?)", spec)
+                logger.warning("Could not register global hotkey %r (already in use?)", self._spec)
                 return
             self._registered = True
         except Exception:

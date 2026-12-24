@@ -171,11 +171,16 @@ You can also configure any option via environment variables (which take preceden
   - `—`: Hide the window to the system tray.
 - **System Tray Icon**:
   - Left-click tray icon to show or hide the widget.
-  - Right-click tray icon to open **Mission Control**, toggle **Avatar Mode** on/off, **Clear finished** sessions, or **Quit**.
+  - Right-click tray icon to open **Mission Control**, toggle **Avatar Mode** on/off, **Clear finished** sessions, or open the Console to turn Rafiq off.
   - The tray icon mirrors permission status (green = healthy, red = permission needed).
 - **Standalone Mission Control Window (Optional)**: Launch `.venv\Scripts\pythonw.exe companion\dashboard\app_window.py` to open Mission Control in its own native window (or visit `http://127.0.0.1:8642` in your browser while the widget is running).
-  - The window talks to the API server inside the **widget** process, which can still be running older code after an update. The window compares the widget's `/api/ping` source stamp with its own when it opens (line endings don't count), and if they differ it restarts the widget by itself behind a short "Updating Rafiq…" page. It first waits for a pending permission request to be answered or expire, because the widget is what delivers the answer. If the new widget exits before it answers, the window starts it once more, and you are only asked to do something if that fails too. Each step is written to `companion/outputs/console.log`.
+  - The window talks to the API server inside the **widget** process, which can still be running older code after an update. The window compares the widget's `/api/ping` source stamp with its own when it opens (line endings don't count), and if they differ it leaves the update to the keeper (below), or, when none is running, restarts the widget by itself behind a short "Updating Rafiq…" page. It first waits for a pending permission request to be answered or expire, because the widget is what delivers the answer. If the new widget exits before it answers, the window starts it once more, and you are only asked to do something if that fails too. Each step is written to `companion/outputs/console.log`.
   - The page it serves is read once, at widget startup, for the same reason: a running server's routes are fixed then, so serving newer markup from disk would advertise endpoints it doesn't have.
+- **Always there, until you turn him off**: the only off switch is **Rafiq: On/Off** at the top of the Workspace Console. Off lasts: neither a new session nor a login brings him back until you switch him on again (`scripts/stop_rafiq.ps1` and `scripts/start_rafiq.ps1` do the same). With avatar mode off and no sessions left, the widget used to close itself; it no longer does.
+  - A small second process, `keeper.py`, starts the widget again when it ends for any other reason, waiting longer each time if it keeps failing. The two watch each other, so ending just one of them has no effect.
+  - **Updates replace him in place.** About three seconds after the last changed file is saved, the keeper starts the new version hidden next to the running one. Only when it has loaded does the old one hand over: position, open windows, focus timer, water count, and which alerts were already sent. The old one stays on screen until the new one is, so there is no gap. A version that can't load is dropped and the old one keeps running until the code changes again. If it fails while taking over, the old one takes its place back. One that fails later is restarted like any crash.
+  - An update waits while a permission request, the Screen Assistant, a menu or the add-task field is open, or while you drag him.
+  - What the keeper does is written to `companion/outputs/keeper.log`.
 - **Interactive CLI Chat (Optional)**: Run `.venv\Scripts\python.exe companion\chat.py` to chat directly with Rafiq via local Ollama (`/notes`, `/note <title> | <text>`, `/excalidraw [page]`, `/excalidraw-note <page> | <text>`, `/search <query>`, `/health`, `/water`, `/stretch`, `/fistbump`, `/projects`, `/scan <path>`).
 - **Start on Windows Login & Shortcuts (Optional)**:
   - Run `python install.py --autostart` to start the widget on Windows boot (remove anytime with `--remove-autostart`).
@@ -486,6 +491,9 @@ Rafiq-widget/
     scanner/                # Workspace & developer-DNA scanners
     data/                   # config.example.json (local config.json & DBs are gitignored)
     outputs/                # rafiq.log, console.log (local only, gitignored)
+  keeper.py                 # Keeps the widget running and swaps in new versions
+  handover.py               # Passes state and the screen from the old widget to the new one
+  widget_control.py         # On/off mark, locks and source stamp they all share
   scripts/                  # Windows shortcut, start/stop, and autostart PowerShell scripts
   tests/                    # Full pytest test suite
   docs/
