@@ -43,13 +43,14 @@ export const byLabelPriority = (a, b) =>
   LABEL_RANK[a.state] - LABEL_RANK[b.state] || b.lastUsedAt - a.lastUsedAt;
 
 // Frames per second worth drawing. Null means stop: nothing can be seen. Only
-// the camera needs 30 to feel right; the rest of the PC is running the user's
-// projects, so robots and clouds get by on half, and on 5 in the background.
+// the camera needs more: at 30, zooming felt laggy, and it is over in a moment.
+// The rest of the PC is running the user's projects, so robots and clouds get by
+// on 15, and on 5 in the background.
 export function frameRate({ hidden, focused, busy, turning = false }) {
   if (hidden) return null;
   if (!busy && !turning) return 0;
   if (!focused) return 5;
-  return turning ? 30 : 15;
+  return turning ? 60 : 15;
 }
 
 const CLOUD_SECONDS = 10;

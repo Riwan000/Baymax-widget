@@ -99,7 +99,7 @@ test("labels keep off the workers unless there is nowhere else", () => {
 test("drawing slows down unfocused and stops when hidden", () => {
   assert.equal(frameRate({ hidden: true, focused: true, busy: true }), null);
   assert.equal(frameRate({ hidden: false, focused: true, busy: true }), 15);
-  assert.equal(frameRate({ hidden: false, focused: true, busy: false, turning: true }), 30);
+  assert.equal(frameRate({ hidden: false, focused: true, busy: false, turning: true }), 60);
   assert.equal(frameRate({ hidden: false, focused: false, busy: true }), 5);
   assert.equal(frameRate({ hidden: false, focused: false, busy: true, turning: true }), 5);
   assert.equal(frameRate({ hidden: false, focused: true, busy: false }), 0);

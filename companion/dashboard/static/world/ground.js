@@ -1,6 +1,6 @@
-// What the land is made of. Everything here is worked out per pixel instead of
-// being stored in textures, which would cost graphics memory the user's own
-// projects need.
+// What the land is made of. The surfaces are worked out per pixel from one small
+// table of random numbers. Real textures would cost graphics memory the user's
+// own projects need.
 import * as THREE from "./three.module.js";
 import { COLUMN_GAP, FACING, ROW_GAP } from "./layout.js";
 
@@ -25,21 +25,48 @@ export function pathDistance(x, z) {
   );
 }
 
+const NOISE_SIZE = 256;
+// How far the second channel is shifted: the next layer of the 3D noise.
+const LAYER = [37, 239];
+
+// Random numbers to look up. Working them out per pixel took so long on a
+// laptop's built-in graphics that zooming stuttered; this is 128 KB in all.
+function randomNumbers() {
+  const plain = new Uint8Array(NOISE_SIZE ** 2);
+  let state = 5;
+  for (let i = 0; i < plain.length; i++) {
+    state = (state * 1664525 + 1013904223) >>> 0;
+    plain[i] = state >>> 24;
+  }
+  const data = new Uint8Array(plain.length * 2);
+  for (let y = 0; y < NOISE_SIZE; y++) {
+    for (let x = 0; x < NOISE_SIZE; x++) {
+      const at = y * NOISE_SIZE + x;
+      data[at * 2] = plain[at];
+      data[at * 2 + 1] = plain[((y + LAYER[1]) % NOISE_SIZE) * NOISE_SIZE + (x + LAYER[0]) % NOISE_SIZE];
+    }
+  }
+  const texture = new THREE.DataTexture(data, NOISE_SIZE, NOISE_SIZE, THREE.RGFormat);
+  texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
+  texture.magFilter = texture.minFilter = THREE.LinearFilter;
+  texture.needsUpdate = true;
+  return texture;
+}
+const numbers = { value: randomNumbers() };
+
 const NOISE = `
   varying vec3 vGround;
   varying float vUp;
-  float hash2(vec2 p) { p = fract(p * vec2(0.1031, 0.1137)); p += dot(p, p.yx + 33.33); return fract((p.x + p.y) * p.x * 7.13); }
-  float hash3(vec3 p) { p = fract(p * vec3(0.1031, 0.1137, 0.0973)); p += dot(p, p.yzx + 33.33); return fract((p.x + p.y) * p.z); }
+  uniform sampler2D numbers;
+  float hash2(vec2 p) { return texture2D(numbers, (floor(p) + 0.5) / ${glsl(NOISE_SIZE)}).r; }
   float noise2(vec2 p) {
     vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
-    return mix(mix(hash2(i), hash2(i + vec2(1, 0)), f.x), mix(hash2(i + vec2(0, 1)), hash2(i + vec2(1, 1)), f.x), f.y);
+    return texture2D(numbers, (i + f + 0.5) / ${glsl(NOISE_SIZE)}).r;
   }
   float noise3(vec3 p) {
     vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
-    vec2 e = vec2(1, 0);
-    return mix(
-      mix(mix(hash3(i), hash3(i + e.xyy), f.x), mix(hash3(i + e.yxy), hash3(i + e.xxy), f.x), f.y),
-      mix(mix(hash3(i + e.yyx), hash3(i + e.xyx), f.x), mix(hash3(i + e.yxx), hash3(i + e.xxx), f.x), f.y), f.z);
+    vec2 pair = texture2D(numbers, (i.xy + vec2(${LAYER.map(glsl)}) * i.z + f.xy + 0.5) / ${glsl(NOISE_SIZE)}).rg;
+    return mix(pair.x, pair.y, f.z);
   }`;
 
 // `surface` may change diffuseColor and sets `bump`, a height in world units.
@@ -47,7 +74,7 @@ const NOISE = `
 function material(name, surface, look, uniforms = {}) {
   const made = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, ...look });
   made.onBeforeCompile = shader => {
-    Object.assign(shader.uniforms, uniforms);
+    Object.assign(shader.uniforms, { numbers, ...uniforms });
     shader.vertexShader = shader.vertexShader
       .replace("#include <common>", "#include <common>\nvarying vec3 vGround;\nvarying float vUp;")
       .replace("#include <begin_vertex>", `#include <begin_vertex>

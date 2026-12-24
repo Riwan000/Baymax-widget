@@ -9,6 +9,9 @@ const HOME = { azimuth: FACING, polar: 1.03 };
 const FOCUS_DISTANCE = 22;
 const MIN_DISTANCE = 12;
 const EASE_PER_SECOND = 4;
+// A flight may take its time. The wheel is in the user's hand, and at the pace of
+// a flight the zoom trailed most of a second behind it.
+const ZOOM_EASE_PER_SECOND = 14;
 const DRAG_SPEED = 0.005;
 const CLICK_SLOP = 5;
 const SETTLED = { azimuth: 0.0005, polar: 0.0005, distance: 0.03, panX: 0.3, panY: 0.3 };
@@ -26,6 +29,7 @@ export function createCamera(element, { onChange, onClick, onHover, reducedMotio
   // Pans slide the finished picture, in pixels, to centre it in the free area.
   let homePan = { x: 0, y: 0 };
   let atHome = true;
+  let zooming = false;
 
   function pose(view) {
     const flat = Math.sin(view.polar) * view.distance;
@@ -97,6 +101,7 @@ export function createCamera(element, { onChange, onClick, onHover, reducedMotio
 
   function flyTo(point) {
     atHome = false;
+    zooming = false;
     goal.target.copy(point);
     goal.distance = Math.min(FOCUS_DISTANCE, homeDistance);
     goal.panX = reserved / 2;
@@ -127,11 +132,12 @@ export function createCamera(element, { onChange, onClick, onHover, reducedMotio
   // Returns true while still moving.
   function update(dt) {
     const step = 1 - Math.exp(-EASE_PER_SECOND * dt);
+    const zoomStep = zooming ? 1 - Math.exp(-ZOOM_EASE_PER_SECOND * dt) : step;
     let moving = false;
     for (const key of ["azimuth", "polar", "distance", "panX", "panY"]) {
       const gap = goal[key] - now[key];
       if (Math.abs(gap) > SETTLED[key]) moving = true;
-      now[key] += gap * step;
+      now[key] += gap * (key === "distance" ? zoomStep : step);
     }
     if (now.target.distanceTo(goal.target) > 0.01) moving = true;
     now.target.lerp(goal.target, step);
@@ -173,6 +179,7 @@ export function createCamera(element, { onChange, onClick, onHover, reducedMotio
   element.addEventListener("wheel", event => {
     event.preventDefault();
     atHome = false;
+    zooming = true;
     goal.distance = THREE.MathUtils.clamp(goal.distance * Math.exp(event.deltaY * 0.001), MIN_DISTANCE, homeDistance * 1.4);
     if (reducedMotion()) now.distance = goal.distance;
     onChange();
