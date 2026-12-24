@@ -1,8 +1,10 @@
 // The island and everything standing on it.
 import * as THREE from "./three.module.js";
 import { createBuilding } from "./building.js";
+import { TYPES } from "./building-types.js";
 import { createCrates } from "./crates.js";
 import { createIsland } from "./island.js";
+import { loadKit, setAir } from "./kit.js";
 import { slotPlace, worldRadius } from "./layout.js";
 import { createMeadow } from "./meadow.js";
 import { STATE } from "./palette.js";
@@ -13,6 +15,9 @@ import { createWorkers } from "./workers.js";
 
 const MAX_BEACONS = 512;
 const LIGHT_EASE = 3;
+const HAS_WALLS = 7;
+const HAS_TREES = 9;
+const kitOf = type => (type in TYPES ? type : "default");
 // The corners of the area where sessions without a project stand.
 const PLAZA = { reach: 4.2, height: 2.6 };
 // In island radii, seen from the default camera: left, right, back, and the rock
@@ -51,6 +56,16 @@ export function createScene(renderer, onChange) {
   const workers = createWorkers(scene);
   loadRafiq(onChange);
   const crates = createCrates(scene);
+  // Those already standing were built plain, before the shapes were here.
+  const rebuild = concerns => {
+    for (const project of projects.values()) if (concerns(project)) place(project);
+    renderer.shadowMap.needsUpdate = true;
+    onChange();
+  };
+  loadKit("props", () => {
+    crates.refresh();
+    rebuild(project => project.stage.id === HAS_TREES);
+  });
   // Sessions with no project stand on the plaza and need a label there.
   const plaza = { label: new THREE.Vector3(0, 3.6, 0) };
   let gathering = null;
@@ -82,9 +97,13 @@ export function createScene(renderer, onChange) {
   }
 
   function place(project) {
-    buildings.get(project.id)?.dispose();
+    const before = buildings.get(project.id);
+    const type = kitOf(project.type);
+    if (project.stage.id >= HAS_WALLS) loadKit(type, () => rebuild(other => kitOf(other.type) === type && other.stage.id >= HAS_WALLS));
     const building = createBuilding(project, slotPlace(project.slot));
-    building.light = 0;
+    // Only now, so that a building that can't be made leaves the old one standing.
+    before?.dispose();
+    building.light = before?.light ?? 0;
     buildings.set(project.id, building);
     scene.add(building.group);
   }
@@ -113,6 +132,7 @@ export function createScene(renderer, onChange) {
   // Costs next to nothing, so it may be called on every poll.
   function setTime(hours) {
     const now = sky.setTime(hours);
+    setAir(now);
     rim.intensity = RIM_LIGHT * (now.isDay ? 0 : 1);
     if (shadowTime !== null && Math.abs(hours - shadowTime) < SHADOW_HOURS) return;
     shadowTime = hours;

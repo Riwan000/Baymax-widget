@@ -1,6 +1,7 @@
 // What stands on a plot whatever the project's type: the building site's stakes,
 // frame, crane and board, and the measurements every type is built to.
 import * as THREE from "./three.module.js";
+import { kitShape } from "./kit.js";
 import { Parts, canvasTexture, solidMaterial } from "./parts.js";
 import { STAGE_NAME, STAGE_NOTE } from "./palette.js";
 
@@ -84,9 +85,18 @@ export function addScaffold(parts, top, from = PLINTH) {
   for (let y = PLINTH + FLOOR; y < top; y += FLOOR) if (y > Math.max(from, PLINTH + FLOOR)) parts.box(COLOR.plank, 3.1, 0.06, 0.34, 0, y, z);
 }
 
-// On the left and behind: the crates have the right-hand side.
-export function addTrees(parts, spots) {
+const TREE_SIZE = 1.05;
+// On the left and behind: the crates have the right-hand side. The leaves go to
+// `leaves`, which are only drawn up close.
+export function addTrees(parts, leaves, spots) {
+  const tree = kitShape("props", "tree");
   for (const [x, z, size] of spots) {
+    if (tree) {
+      const at = [x, 0, z, size * TREE_SIZE, x * 7 + z * 3];
+      parts.shape(tree, ...at);
+      leaves.shape(kitShape("props", "tree-fine"), ...at);
+      continue;
+    }
     parts.pole(COLOR.bark, 0.09, 0.7, x, 0.35, z);
     parts.add(new THREE.IcosahedronGeometry(0.55 * size, 1), COLOR.leaf, x, 0.7 + 0.45 * size, z);
   }

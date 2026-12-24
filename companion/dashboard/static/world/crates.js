@@ -3,6 +3,7 @@
 import * as THREE from "./three.module.js";
 import { FACING, slotPlace } from "./layout.js";
 import { Parts, solidMaterial } from "./parts.js";
+import { kitShape } from "./kit.js";
 import { CRATE, crateCount, crateSpot } from "./pile.js";
 
 const DROP_HEIGHT = 3;
@@ -28,7 +29,7 @@ function crateGeometry() {
 }
 
 export function createCrates(scene) {
-  const geometry = crateGeometry();
+  let geometry = crateGeometry();
   // project id -> { count, slot, start, falling: Map(crate -> { height, speed }) }
   let piles = new Map();
   let mesh = null;
@@ -122,5 +123,13 @@ export function createCrates(scene) {
     return { busy, landed };
   }
 
-  return { sync, animate, count: () => mesh?.count ?? 0 };
+  // The ones from Blender have arrived.
+  function refresh() {
+    geometry.dispose();
+    // Its own copy: an instanced mesh frees nothing, but `dispose` above would.
+    geometry = kitShape("props", "crate").clone();
+    if (mesh) mesh.geometry = geometry;
+  }
+
+  return { sync, animate, refresh, count: () => mesh?.count ?? 0 };
 }

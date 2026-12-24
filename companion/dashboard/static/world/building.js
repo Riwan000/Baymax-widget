@@ -5,6 +5,7 @@
 // which is fine for 6 projects and hopeless for 100.
 import * as THREE from "./three.module.js";
 import { TYPES } from "./building-types.js";
+import { stack, windowMaterial } from "./kit.js";
 import { FACING } from "./layout.js";
 import { Parts, canvasTexture, solidMaterial } from "./parts.js";
 import { TYPE_ACCENT } from "./palette.js";
@@ -17,6 +18,10 @@ const TAU = Math.PI * 2;
 // The part of the plot in front of the building, where the workers are.
 const YARD = { x: 3.9, z: 5.4, height: 2 };
 const JIB_SPEED = 0.25;
+// From further away than this a railing is thinner than a pixel. The slack keeps
+// it from flickering in and out right at the edge.
+const FINE_REACH = 26;
+const FINE_SLACK = 0.08;
 // So that the hook swings over a dome or a ridge, not through it.
 const HOOK_ROOM = 0.5;
 // Neon never goes fully dark: it is how a type is told from the next.
@@ -77,6 +82,16 @@ function wallGeometry(width, depth, height, floorHeight, seed) {
   return geometry;
 }
 
+// Casts no shadow: those are not redrawn when it comes and goes.
+function upClose(geometry) {
+  const details = new THREE.Mesh(geometry, solidMaterial);
+  details.receiveShadow = true;
+  const near = new THREE.LOD();
+  near.addLevel(details, 0);
+  near.addLevel(new THREE.Object3D(), FINE_REACH, FINE_SLACK);
+  return near;
+}
+
 export function createBuilding(project, place) {
   const { id: stage, progress } = project.stage;
   const type = TYPES[project.type] ?? TYPES.default;
@@ -108,6 +123,7 @@ export function createBuilding(project, place) {
   if (stage >= 5) parts.box(COLOR.plinth, WIDTH + 0.4, PLINTH, DEPTH + 0.4, 0, PLINTH / 2, 0);
 
   let facade = null;
+  let body = null;
   let glowing = null;
   let builtTo = PLINTH;
   let beacon = null;
@@ -116,18 +132,27 @@ export function createBuilding(project, place) {
     // Whole floors only: half a window reads as a glitch, not as progress.
     const built = finished || type.low ? floors : Math.min(floors - 1, Math.max(1, Math.round(floors * progress)));
     builtTo = PLINTH + built * type.floorHeight;
-    facade = wallMaterial(type);
-    owned.add(facade);
     beacon = type.build({
       parts, glow, moving, add, accent, seed, top, builtTo, finished, name: project.name,
+      storeys(name, storeys, pattern) {
+        const { solid, fine, glass } = stack(name, storeys, pattern);
+        facade = windowMaterial();
+        owned.add(facade);
+        body = new THREE.Mesh(solid, solidMaterial);
+        const windows = new THREE.Mesh(glass, facade);
+        body.castShadow = body.receiveShadow = windows.castShadow = true;
+        group.add(body, windows);
+        if (fine) group.add(upClose(fine));
+      },
       walls(width, depth, height, from = PLINTH) {
+        if (!facade) owned.add(facade = wallMaterial(type));
         const mesh = new THREE.Mesh(wallGeometry(width, depth, height, type.floorHeight, seed), facade);
         mesh.position.y = from + height / 2;
         mesh.castShadow = mesh.receiveShadow = true;
         add(mesh);
       },
     });
-    if (!finished && !type.low) parts.box(COLOR.plinth, WIDTH + 0.06, 0.1, DEPTH + 0.06, 0, builtTo + 0.05, 0);
+    if (!finished && !type.low && !body) parts.box(COLOR.plinth, WIDTH + 0.06, 0.1, DEPTH + 0.06, 0, builtTo + 0.05, 0);
   }
   if (glow.items.length) {
     glowing = new THREE.MeshStandardMaterial({ color: glow.items[0].color, emissive: glow.items[0].color, roughness: 0.6 });
@@ -143,7 +168,15 @@ export function createBuilding(project, place) {
     });
   }
   if (stage === 7 || stage === 8) addScaffold(parts, top, type.scaffoldFrom);
-  if (stage === 9) addTrees(parts, type.trees);
+  if (stage === 9) {
+    const leaves = new Parts();
+    addTrees(parts, leaves, type.trees);
+    if (leaves.items.length) {
+      const crowns = leaves.merge();
+      owned.add(crowns);
+      group.add(upClose(crowns));
+    }
+  }
 
   if (stage <= 8) {
     const site = siteBoard(parts, project, accent);
@@ -158,6 +191,7 @@ export function createBuilding(project, place) {
 
   const height = stage >= 7 ? top + type.rise : stage === 6 ? top : 1.2;
   const bounds = new THREE.Box3().setFromObject(solid);
+  if (body) bounds.expandByObject(body);
   for (const x of [-YARD.x, YARD.x]) {
     bounds.expandByPoint(new THREE.Vector3(x, YARD.height, YARD.z).applyMatrix4(group.matrixWorld));
   }

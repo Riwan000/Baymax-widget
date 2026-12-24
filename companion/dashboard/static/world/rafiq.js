@@ -3,7 +3,7 @@
 import * as THREE from "./three.module.js";
 import { loadModel } from "./models.js";
 import { HOSTS } from "./palette.js";
-import { Parts } from "./parts.js";
+import { Parts, mergeShapes } from "./parts.js";
 
 // One of the character's units, in world units. Two side by side at a plot
 // stand 1.75 apart, and he is 24.5 of these wide over the ears, with room to sway.
@@ -36,35 +36,6 @@ function plainShapes() {
   return shapes.set("screen", new THREE.PlaneGeometry(SCREEN.width, SCREEN.height).translate(0, SCREEN.middle, 6.6));
 }
 
-// One geometry from [geometry, colour to multiply with] pairs, in world units.
-function assemble(pieces) {
-  const count = pieces.reduce((sum, [g]) => sum + g.attributes.position.count, 0);
-  const position = new Float32Array(count * 3);
-  const normal = new Float32Array(count * 3);
-  const color = new Float32Array(count * 3);
-  const index = [];
-  let at = 0;
-  for (const [{ attributes, index: order }, tint] of pieces) {
-    for (let i = 0; i < attributes.position.count; i++) {
-      const to = (at + i) * 3;
-      for (let axis = 0; axis < 3; axis++) {
-        position[to + axis] = attributes.position.getComponent(i, axis) * U;
-        normal[to + axis] = attributes.normal.getComponent(i, axis);
-        color[to + axis] = attributes.color.getComponent(i, axis) * tint[axis];
-      }
-    }
-    const corners = order ? order.count : attributes.position.count;
-    for (let i = 0; i < corners; i++) index.push(at + (order ? order.getX(i) : i));
-    at += attributes.position.count;
-  }
-  const whole = new THREE.BufferGeometry();
-  whole.setAttribute("position", new THREE.BufferAttribute(position, 3));
-  whole.setAttribute("normal", new THREE.BufferAttribute(normal, 3));
-  whole.setAttribute("color", new THREE.BufferAttribute(color, 3));
-  whole.setIndex(index);
-  return whole;
-}
-
 // The glass, with the picture laid on it from the front.
 function screenOf(shape) {
   const glass = shape.clone().scale(U, U, U);
@@ -86,7 +57,9 @@ export function paintShell(shapes, hostId, grey) {
   for (const joint of JOINTS) {
     // The plain stand-ins have no fixed parts.
     const fixed = shapes.get(`${joint}-fixed`);
-    shell[joint] = assemble([[shapes.get(`${joint}-shell`), tint], ...(fixed ? [[fixed, [1, 1, 1]]] : [])]);
+    shell[joint] = mergeShapes([
+      { geometry: shapes.get(`${joint}-shell`), tint }, ...(fixed ? [{ geometry: fixed }] : []),
+    ], U);
   }
   return shell;
 }
