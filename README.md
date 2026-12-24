@@ -248,16 +248,16 @@ Mission Control is served by the widget at `http://127.0.0.1:8642` (`RAFIQ_DASHB
 
 **World**, the last tab of the Workspace Console, shows a 3D view of all your projects in the same window; **← Console** takes you back, and both keep their place. (In a browser, visit `http://127.0.0.1:8642/world`.) The projects stand on a floating island that grows as you add more. The sky follows your PC's clock: the sun rises at 6:00 and sets at 18:30, then the moon and stars come out. Rafiq doesn't look up where you are, so those times are the same all year (`SUNRISE` and `SUNSET` in `companion/dashboard/static/world/daylight.js` change them). Each project is a building. Its construction stage is the project's engineer-harness stage: a staked-out plot at stage 1, a blueprint at 4, a steel frame at 6, floors going up at 7, a finished building with trees at 9. A project without harness data is drawn at stage 7 and its label says "stage assumed". Lit windows mean a session is working there (from stage 7, when there are windows to light); at any stage the beacon takes the colour of what the session is doing, and a flashing red beacon means one needs your approval. Drag to turn, scroll to zoom, click a building to fly to it (and open its agent, if it has only one or one needs approval), and press Esc for the overview.
 
-Each live session is a robot in front of its building, the same character as the desktop companion. Its shell colour, chest shape and headgear show the tool: Claude Code is terracotta with an antenna, OpenCode is cyan with side fins, Antigravity is blue with a halo. Its screen shows the state:
+Each live session is a robot in front of its building, the same character as the desktop companion, painted in the colour of its tool. Claude Code is terracotta, OpenCode is cyan, Antigravity is blue; nothing else about it changes with the tool, and the **Agents** panel names each one. Its screen shows the state:
 
 | Screen | State |
 |---|---|
-| Two lime eyes, hammering | running a tool |
+| Two lime eyes, blinking, while it hammers | running a tool |
 | Three blue dots | thinking |
 | Yellow eyes above a line of text, holding a crate | editing files |
 | `!` on red, arms waving | needs your approval |
 | Green tick, hopping | done |
-| Dark, sitting in its charging dock | idle |
+| Eyes closed, asleep in its charging dock | idle |
 | `?` on a grey robot | no reply for a while |
 
 A building shows up to four robots; its label says how many more there are, and a session waiting for approval is always among the four (unless four others are waiting too). Sessions outside any known project stand on the plaza in the middle. With reduced motion turned on in Windows, the robots hold still and only their screens change.
@@ -278,7 +278,7 @@ Buildings keep their place: new projects are added at the edge and never move ex
 
 World shares the Workspace Console's window and process. It used to have its own, because the Console ran Chromium with GPU compositing off to prevent black flashes, and 3D runs at about 5 fps that way. Compositing is on now, and the surface under the pages is painted in the app's own green, so a moment without a picture isn't black. The first time you maximise the window after opening it can still flash black briefly. World is loaded the first time you open it. It is built to leave your PC to your projects: it draws at up to 60 fps while you move or zoom the camera, 15 while only robots or clouds move, 5 when another window has focus, not at all while minimised or while you are in the Console, and stops between updates when nothing is moving. Clouds drift only for 10 seconds after you last touched the window, so they never keep it drawing by themselves. After 5 minutes out of sight the World is unloaded and gives its memory back; it loads again when you return, with the camera back at the overview. The grass, worn paths and rock layers are worked out while drawing instead of being stored as pictures, which keeps graphics memory low. **Eco** turns off the clouds, shadows and blades of grass, and draws fewer pixels. It switches on by itself on battery, unless you have chosen for yourself; that choice lasts until you close the window. `QTWEBENGINE_CHROMIUM_FLAGS` overrides the window's flags.
 
-Three.js is included in `companion/dashboard/static/world/`, so the page loads nothing from the internet. To look at the page with made-up projects, or measure it, run `python tests/world_probe.py --projects 100 --shot world.png` (`--hour 18.5` shows another time of day, `--memory` measures memory too). The islands are generated in Blender by `tools/world3d/build_island.py` and stored next to the page as `.glb` files; if one can't be loaded, a plain island is drawn instead.
+Three.js is included in `companion/dashboard/static/world/`, so the page loads nothing from the internet. To look at the page with made-up projects, or measure it, run `python tests/world_probe.py --projects 100 --shot world.png` (`--hour 18.5` shows another time of day, `--memory` measures memory too). The islands are generated in Blender by `tools/world3d/build_island.py` and stored next to the page as `.glb` files; if one can't be loaded, a plain island is drawn instead. The robots come from `tools/world3d/build_rafiq.py` in the same way: the companion with a tenth of his triangles, so a crowd of them stays cheap, and plain robots stand in if his file can't be loaded.
 
 ## Claude plan-limit badge
 
