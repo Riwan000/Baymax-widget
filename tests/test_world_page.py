@@ -276,3 +276,79 @@ def test_label_text_sits_on_whole_pixels():
     source = (WORLD / "labels.js").read_text(encoding="utf-8")
     assert re.search(r"translate\(\$\{left\}px, \$\{top\}px\)", source)
     assert source.count("= wholePixels(") == 2
+
+
+def test_the_world_is_unloaded_after_a_while_out_of_sight_and_the_console_never():
+    lines = in_a_window(
+        "a.UNLOAD_AFTER_MS = 50\n"
+        "window.show()\n"
+        "window.show_page('world')\n"
+        "world, console = window._views['world'], window._views['console']\n"
+        "from PySide6.QtCore import QEventLoop\n"
+        "def wait(ms):\n"
+        "    loop = QEventLoop(); a.QTimer.singleShot(ms, loop.quit); loop.exec()\n"
+        "wait(300)\n"
+        "print(world.page().lifecycleState().name)\n"
+        "window.show_page('console')\n"
+        "wait(20); print(world.page().lifecycleState().name)\n"
+        "wait(500); print(world.page().lifecycleState().name)\n"
+        "window.show_page('world')\n"
+        "wait(300); print(world.page().lifecycleState().name, console.page().lifecycleState().name)\n"
+    )
+    assert lines[:4] == ["Active", "Active", "Discarded", "Active Active"]
+
+
+def test_an_unloaded_world_stays_unloaded_until_it_is_shown():
+    # Restarting Rafiq loads every page again. Doing that to the unloaded World
+    # woke it with no width, so its agents panel was gone when it was shown.
+    lines = in_a_window(textwrap.dedent("""
+        import importlib.util
+        from PySide6.QtCore import QEventLoop
+        def wait(ms):
+            loop = QEventLoop(); a.QTimer.singleShot(ms, loop.quit); loop.exec()
+        spec = importlib.util.spec_from_file_location("fresh_app_window", a.__file__)
+        fresh = importlib.util.module_from_spec(spec); spec.loader.exec_module(fresh)
+        a.PageView.open = lambda self: fresh.PageView.open(self)
+        loads = []
+        a.PageView.load = lambda self, url: loads.append((url.path(), self.width() > 760))
+        a.UNLOAD_AFTER_MS = 50
+        window.show()
+        window.show_page("world")
+        world = window._views["world"]
+        wait(300)
+        window.show_page("console")
+        wait(500)
+        loads.clear()
+        window._show_notice("<p>updating</p>")
+        window._on_restart_done(True)
+        world._try_again()
+        wait(300)
+        print(world.page().lifecycleState().name, loads)
+        loads.clear()
+        window.show_page("world")
+        wait(300)
+        print(world.page().lifecycleState().name, loads)
+        window.show_page("console")
+        wait(500)
+        print(world.page().lifecycleState().name)
+        notices = []
+        a.PageView.setHtml = lambda self, html, url: notices.append((url.path(), html))
+        window._show_notice("later")
+        print(notices)
+        window.show_page("world")
+        wait(300)
+        print(notices[1:])
+    """))
+    assert lines[0] == "Discarded [('/', True)]"
+    assert lines[1] == "Active [('/world', True)]"
+    assert lines[2] == "Discarded"
+    assert lines[3] == "[('/', 'later')]"
+    assert lines[4] == "[('/world', 'later')]"
+
+
+def test_every_shape_the_page_asks_for_is_there():
+    source = (WORLD / "island.js").read_text(encoding="utf-8")
+    sizes = re.findall(r'\["(\w+)", \d+\]', source)
+    assert sizes == ["small", "medium", "large"]
+    for name in [*(f"island-{size}" for size in sizes), "islets"]:
+        assert (WORLD / f"{name}.glb").read_bytes()[:4] == b"glTF", name

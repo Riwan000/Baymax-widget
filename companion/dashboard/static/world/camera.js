@@ -4,8 +4,8 @@ import * as THREE from "./three.module.js";
 import { FACING } from "./layout.js";
 
 const MIN_POLAR = 0.25;
-const MAX_POLAR = 1.35;
-const HOME = { azimuth: FACING, polar: 0.78 };
+const MAX_POLAR = 1.5;
+const HOME = { azimuth: FACING, polar: 1.03 };
 const FOCUS_DISTANCE = 22;
 const MIN_DISTANCE = 12;
 const EASE_PER_SECOND = 4;
@@ -105,8 +105,8 @@ export function createCamera(element, { onChange, onClick, onHover, reducedMotio
     onChange();
   }
 
-  // Frames these points, not the whole island: with a few projects on a wide
-  // outer ring, most of the window would otherwise be empty land.
+  // Frames exactly these points; the caller decides how much of the shore is
+  // among them.
   function frame(points, reservedPixels, { snap }) {
     landmarks = points;
     const shift = (reservedPixels - reserved) / 2;

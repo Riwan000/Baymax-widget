@@ -19,7 +19,8 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #061a14; col
 /* Stops short of the panel, and lets drags through between its buttons. */
 header { position: fixed; left: 20px; right: 330px; top: 16px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; pointer-events: none; text-shadow: 0 1px 3px #03110c, 0 0 6px #03110c; }
 h1 { margin: 0; font-size: 16px; font-weight: 650; }
-#summary { color: var(--dim); }
+/* Not dimmed: it lies on the sky, which is bright by day. */
+#summary { color: var(--text); }
 button, #back { font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 5px 12px; cursor: pointer; }
 #blocked { color: #fff; background: #b3352c; border-color: transparent; font-weight: 600; }
 #back { text-decoration: none; }
