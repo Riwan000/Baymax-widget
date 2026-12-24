@@ -5,10 +5,10 @@ export const STATE = {
   editing: { label: "editing", color: "#ffd166" },
   running: { label: "running", color: "#35dc9a" },
   thinking: { label: "thinking", color: "#7fb8ff" },
-  done: { label: "done", color: "#00a86b" },
+  done: { label: "done", color: "#12b87a" },
   stale: { label: "no reply", color: "#a8b5b0" },
-  idle: { label: "idle", color: "#7b8f88" },
-  offline: { label: "offline", color: "#7b8f88" },
+  idle: { label: "idle", color: "#8a9e97" },
+  offline: { label: "offline", color: "#8a9e97" },
 };
 
 // Shell colours stay clear of the state colours above, so a host is never

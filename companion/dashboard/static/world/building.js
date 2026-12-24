@@ -14,10 +14,11 @@ import {
   addTable, addTrees, craneBase, craneJib, siteBoard,
 } from "./site.js";
 
-const TAU = Math.PI * 2;
 // The part of the plot in front of the building, where the workers are.
 const YARD = { x: 3.9, z: 5.4, height: 2 };
-const JIB_SPEED = 0.25;
+// The crane swings a little over its own building. Any further and, from the
+// overview, its arm crosses the robots of the row behind, even a waiting one.
+const JIB = { ahead: Math.PI / 2, spread: 0.05, swing: 0.12, speed: 0.5 };
 // From further away than this a railing is thinner than a pixel. The slack keeps
 // it from flickering in and out right at the edge.
 const FINE_REACH = 26;
@@ -161,10 +162,14 @@ export function createBuilding(project, place) {
   if (stage === 6 || stage === 7) {
     if (builtTo < top) addFrame(parts, builtTo, top);
     const jib = craneJib(craneBase(parts, top + (stage === 7 ? type.rise + (type.low ? HOOK_ROOM : 0) : 0)));
-    jib.rotation.y = seed * TAU;
+    const middle = JIB.ahead + (seed - 0.5) * JIB.spread;
+    let swung = 0;
+    jib.rotation.y = middle;
     add(jib);
     moving.push((time, on, dt) => {
-      if (on) jib.rotation.y += dt * JIB_SPEED;
+      if (!on) return;
+      swung += dt * JIB.speed;
+      jib.rotation.y = middle + Math.sin(swung) * JIB.swing;
     });
   }
   if (stage === 7 || stage === 8) addScaffold(parts, top, type.scaffoldFrom);

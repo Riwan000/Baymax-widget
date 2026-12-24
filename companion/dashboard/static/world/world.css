@@ -1,4 +1,4 @@
-:root { --text: #e6f4ee; --dim: #9dbdb0; --line: rgba(0, 168, 107, .35); --panel: rgba(6, 26, 20, .85); --red: #ff5a4f; }
+:root { --text: #e6f4ee; --dim: #9dbdb0; --line: rgba(0, 168, 107, .35); --panel: rgba(6, 26, 20, .94); --red: #ff5a4f; }
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; overflow: hidden; background: #061a14; color: var(--text); font: 13px "Segoe UI", system-ui, sans-serif; }
 [hidden] { display: none !important; }
@@ -8,6 +8,8 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #061a14; col
 /* Dimmed by colour, never by opacity: see-through text loses its thin strokes. */
 .label { position: absolute; left: 0; top: 0; white-space: nowrap; text-align: center; color: #cfe3da; opacity: 0; transition: opacity .2s; text-shadow: 0 1px 3px #03110c, 0 0 6px #03110c; }
 .label.shown { opacity: 1; }
+/* A shadow alone was not enough over sunlit grass or a crane. */
+.label:not(.full) { background: rgba(6, 26, 20, .75); border-radius: 5px; padding: 1px 7px 2px; }
 .label .name { font-size: 13px; }
 .label .chip, .label .detail { display: none; }
 .label .more { margin-left: 7px; font-size: 12px; font-weight: 600; color: var(--dim); }
