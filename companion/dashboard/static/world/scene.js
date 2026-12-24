@@ -4,6 +4,7 @@ import { createBuilding } from "./building.js";
 import { createCrates } from "./crates.js";
 import { createIsland } from "./island.js";
 import { slotPlace, worldRadius } from "./layout.js";
+import { createMeadow } from "./meadow.js";
 import { STATE } from "./palette.js";
 import { createSky } from "./sky.js";
 import { diffWorld, isActive } from "./state.js";
@@ -56,6 +57,8 @@ export function createScene(renderer, onChange) {
     renderer.shadowMap.needsUpdate = true;
     onChange();
   });
+  const meadow = createMeadow(scene);
+  let planted = "";
   let shadowTime = null;
   let radius = 0;
 
@@ -66,6 +69,15 @@ export function createScene(renderer, onChange) {
     renderer.shadowMap.needsUpdate = true;
   }
   layIsland(worldRadius([]));
+
+  // Grass keeps off the plots in use, so it is replanted when those change.
+  function plant() {
+    const slots = [...projects.values()].map(p => p.slot).filter(slot => slot !== null).sort((a, b) => a - b);
+    const wanted = `${radius}:${slots}`;
+    if (wanted === planted) return;
+    planted = wanted;
+    meadow.plant(radius, slots);
+  }
 
   function place(project) {
     buildings.get(project.id)?.dispose();
@@ -92,6 +104,7 @@ export function createScene(renderer, onChange) {
     if (rebuilt || restacked) renderer.shadowMap.needsUpdate = true;
     const next = worldRadius([...projects.values()].map(p => p.slot));
     if (next !== radius) layIsland(next);
+    plant();
     return rebuilt || hadGathering !== Boolean(gathering);
   }
 
@@ -106,6 +119,7 @@ export function createScene(renderer, onChange) {
 
   function setEco(on) {
     sky.setEco(on);
+    meadow.setVisible(!on);
     renderer.shadowMap.needsUpdate = true;
   }
 

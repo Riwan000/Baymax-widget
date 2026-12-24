@@ -18,24 +18,29 @@ import random
 import sys
 
 import bpy
-from mathutils import Vector, noise
+from mathutils import Quaternion, Vector, noise
 from mathutils.bvhtree import BVHTree
 
 OUT = Path(__file__).resolve().parents[2] / "companion" / "dashboard" / "static" / "world"
 # Radius that stays flat for buildings, how deep the rock hangs, its triangles.
 SIZES = {
-    "small": dict(radius=24, depth=27, rock=5200, seed=3),
-    "medium": dict(radius=42, depth=42, rock=7000, seed=11),
-    "large": dict(radius=66, depth=56, rock=9000, seed=23),
+    "small": dict(radius=24, depth=27, rock=13000, seed=3),
+    "medium": dict(radius=42, depth=42, rock=17000, seed=11),
+    "large": dict(radius=66, depth=56, rock=21000, seed=23),
 }
 AO_RAYS = 40
 
-GRASS = [(0.105, 0.235, 0.035), (0.15, 0.31, 0.045), (0.21, 0.37, 0.06)]
-GRASS_EDGE = (0.27, 0.40, 0.07)
-SOIL = (0.23, 0.105, 0.045)
-ROCK_TOP = (0.36, 0.175, 0.095)
-ROCK_MID = (0.24, 0.115, 0.085)
-ROCK_DEEP = (0.12, 0.07, 0.115)
+GRASS = [(0.085, 0.165, 0.035), (0.12, 0.215, 0.045), (0.175, 0.255, 0.06)]
+GRASS_EDGE = (0.19, 0.25, 0.07)
+SOIL = (0.13, 0.072, 0.038)
+ROCK_TOP = (0.46, 0.325, 0.22)
+ROCK_MID = (0.34, 0.25, 0.185)
+ROCK_DEEP = (0.19, 0.15, 0.145)
+LEAF = [(0.035, 0.08, 0.018), (0.085, 0.165, 0.032), (0.17, 0.25, 0.055)]
+STONE = (0.27, 0.25, 0.22)
+MOSS = (0.10, 0.15, 0.035)
+# Sharper than this, an edge of rock stays an edge; the rest is worn round.
+CREASE = math.radians(38)
 ROOT = (0.09, 0.05, 0.035)
 
 
@@ -134,15 +139,38 @@ def rock(radius, depth, seed, target, around, lip, wobble=0.2, peaks=5):
             shelf = 1 - 0.05 * edge * chunk
             verts.append((px * shelf, py * shelf, -lip * 0.5 - max(0.0, z)))
     verts[0] = (0, 0, min(v[2] for v in verts[1:around + 1]) - depth * 0.03)
-    obj = new_mesh("Rock", verts, polar_faces(rings, around, flip=True), False)
-    # Collapsing a fine surface into few triangles is what cuts it into facets.
-    modifier = obj.modifiers.new("Facets", "DECIMATE")
+    obj = new_mesh("Rock", verts, polar_faces(rings, around, flip=True), True)
+    erode(obj, radius, depth, seed, lip)
+    # Keeps triangles where the shape is and drops them where it is plain.
+    modifier = obj.modifiers.new("Fewer", "DECIMATE")
     modifier.ratio = min(1.0, target / (around * (2 * rings - 1)))
     bpy.context.view_layer.objects.active = obj
     obj.select_set(True)
     bpy.ops.object.modifier_apply(modifier=modifier.name)
     obj.select_set(False)
+    obj.data.set_sharp_from_angle(angle=CREASE)
     return obj
+
+
+def erode(obj, radius, depth, seed, lip):
+    """Gullies down the cliffs and ledges around them, as water and frost leave."""
+    mesh = obj.data
+    f = 9.0 / radius
+    moved = []
+    for vertex in mesh.vertices:
+        p, n = vertex.co, vertex.normal
+        steep = 1 - abs(n.z)
+        gully = 1 - abs(noise.noise(Vector((p.x * f, p.y * f, p.z * f * 0.22 + seed)))) * 2
+        ledge = noise.noise(Vector((p.x * f * 0.15, p.y * f * 0.15, p.z * f * 1.9 + seed)))
+        lump = fbm(p.x * f * 1.7, p.y * f * 1.7, p.z * f * 1.7 + seed, 3)
+        # Nothing moves right under the grass, or rock would show through it.
+        free = min(1.0, max(0.0, (-p.z - lip * 0.8) / (depth * 0.09)))
+        push = (-0.055 * max(0.0, gully) ** 2 * (0.3 + steep) + 0.03 * ledge * steep + 0.022 * lump) * radius
+        q = p + n * push * free
+        moved.append((q.x, q.y, min(q.z, -lip * 0.5)))
+    for vertex, place in zip(mesh.vertices, moved):
+        vertex.co = place
+    mesh.update()
 
 
 def boulder(name, radius, seed, position):
@@ -153,8 +181,71 @@ def boulder(name, radius, seed, position):
         push = 0.75 + 0.5 * noise.noise(vertex.co * 1.3 + Vector((seed, 0, 0)))
         flat = 0.72 if vertex.co.z > 0 else 1.15
         vertex.co = Vector((vertex.co.x, vertex.co.y, vertex.co.z * flat)) * push * radius + Vector(position)
-    obj.data.polygons.foreach_set("use_smooth", [False] * len(obj.data.polygons))
+    obj.data.polygons.foreach_set("use_smooth", [True] * len(obj.data.polygons))
+    obj.data.set_sharp_from_angle(angle=CREASE)
     return obj
+
+
+def bush(radius, seed, position):
+    """Leaves as single triangles on a few lumps. Each takes its light from the
+    lump and not from its own tilt, which is what makes them read as one bush."""
+    rng = random.Random(seed)
+    lumps = [(Vector((rng.uniform(-0.6, 0.6), rng.uniform(-0.6, 0.6), rng.uniform(0.3, 0.75))), rng.uniform(0.45, 0.7)) for _ in range(4)]
+    verts, faces, normals, colours = [], [], [], []
+    for i in range(330):
+        middle, size = lumps[i % len(lumps)]
+        out = Vector((rng.gauss(0, 1), rng.gauss(0, 1), rng.gauss(0.35, 1))).normalized()
+        depth = rng.uniform(0.7, 1.05)
+        at = middle + out * size * depth
+        if at.z < 0.02:
+            continue
+        face = (out + Vector([rng.uniform(-0.6, 0.6) for _ in range(3)])).normalized()
+        a = face.orthogonal().normalized()
+        a.rotate(Quaternion(face, rng.uniform(0, math.tau)))
+        b = face.cross(a)
+        leaf = rng.uniform(0.17, 0.27)
+        base = len(verts)
+        for x, y in ((-0.55, -0.4), (0.55, -0.4), (0, 1)):
+            verts.append((at + (a * x + b * y) * leaf) * radius + Vector(position))
+        faces.append((base, base + 1, base + 2))
+        normals += [(out + Vector((0, 0, 0.35))).normalized()] * 3
+        light = min(1.0, max(0.0, at.z * 0.75)) * (depth - 0.45) * 1.9
+        tint = mix(LEAF[0], LEAF[1], light * 1.6) if light < 0.62 else mix(LEAF[1], LEAF[2], (light - 0.62) * 2.2)
+        colours += [tuple(c * rng.uniform(0.85, 1.15) for c in tint)] * 3
+    obj = new_mesh("Bush", verts, faces, True)
+    obj.data.normals_split_custom_set(normals)
+    layer = obj.data.color_attributes.new("Col", "FLOAT_COLOR", "CORNER")
+    for corner, colour in zip(layer.data, colours):
+        corner.color = (*colour, 1.0)
+    return obj
+
+
+def shore_life(turf, radius, seed, stones, bushes):
+    """Stones and bushes between the last plots and the edge, on the grass."""
+    rng = random.Random(seed + 100)
+    tree = BVHTree.FromPolygons([v.co for v in turf.data.vertices], [p.vertices for p in turf.data.polygons])
+    made = []
+    for i in range(stones + bushes):
+        # Gathered in groups, as plants and rockfalls are.
+        if i % 3 == 0:
+            middle = rng.random() * math.tau
+        a = middle + rng.uniform(-1, 1) * 2.6 / radius
+        shore = outline(a, radius, seed)
+        size = rng.uniform(0.35, 1.0) if i < stones else rng.uniform(0.75, 1.35)
+        away = rng.uniform(radius + 0.3, max(radius + 0.4, shore - size - 0.5))
+        at = Vector((math.cos(a) * away, math.sin(a) * away, 0))
+        hit = tree.ray_cast(at + Vector((0, 0, 20)), Vector((0, 0, -1)))[0]
+        if hit is None or hit.z < -0.05:
+            continue
+        if i < stones:
+            stone = boulder("Stone", size, seed + i * 5, hit + Vector((0, 0, size * 0.12)))
+            paint(stone, lambda c, n, p, z=hit.z, s=size: mix(
+                tuple(v * (0.55 + 0.5 * min(1, max(0, (p.z - z) / s))) for v in STONE), MOSS,
+                max(0.0, n.z - 0.35) * (0.5 + noise.noise(p * 1.4)) * 1.6))
+            made.append(stone)
+        else:
+            made.append(bush(size, seed + i * 5, hit - Vector((0, 0, 0.08))))
+    return made
 
 
 def root(start, length, thick, seed):
@@ -240,11 +331,14 @@ def rock_colour(seed, depth):
     def colour(centre, normal, p):
         down = -p.z / depth
         tint = mix(ROCK_TOP, ROCK_MID, down * 2.6) if down < 0.38 else mix(ROCK_MID, ROCK_DEEP, (down - 0.38) * 2)
-        # One shade per facet, plus bands of strata around the cliff.
-        facet = 1 + 0.22 * noise.cell_vector(centre * 3.1).x - 0.11
-        strata = 1 + 0.16 * noise.noise(Vector((centre.x * 0.05, centre.y * 0.05, centre.z * 1.1 + seed)))
-        moss = max(0.0, noise.noise(centre * 0.22 + Vector((seed, 0, 0)))) * max(0.0, 1 - down * 4)
-        return mix(tuple(c * facet * strata for c in tint), (0.10, 0.17, 0.03), moss * 1.3)
+        # From the corner's own place, never the face's: corners that agree are
+        # stored once, which is what pays for the finer rock.
+        bend = 0.06 * noise.noise(Vector((p.x, p.y, 0)) * (2.4 / depth))
+        strata = 1 + 0.3 * noise.noise(Vector((p.x / depth, p.y / depth, down * 15 + bend * 40 + seed)))
+        moss = max(0.0, noise.noise(p * (6 / depth) + Vector((seed, 0, 0)))) * max(0.0, 1 - down * 3)
+        earth = 1 - (down - 0.07 - bend) / 0.05
+        tint = mix(tuple(c * strata for c in tint), MOSS, moss * 1.2)
+        return mix(tint, SOIL, earth)
     return colour
 
 
@@ -274,7 +368,8 @@ def island(name, radius, depth, rock_tris, seed):
     paint(loose, rock_colour(seed, depth))
     paint(strands, lambda c, n, p: ROOT)
     darken_corners([turf, stone, strands], depth * 0.3)
-    return [join([turf], f"{name}-grass"), join([stone, strands, loose], f"{name}-rock")]
+    life = shore_life(turf, radius, seed, stones=round(radius * 0.7), bushes=round(8 + radius * 0.4))
+    return [join([turf], f"{name}-grass"), join([stone, strands, loose], f"{name}-rock"), join(life, f"{name}-shore")]
 
 
 def islets():
@@ -282,7 +377,7 @@ def islets():
     made = []
     for i, (depth, seed) in enumerate(((1.0, 41), (1.35, 52), (0.8, 67))):
         turf = grass(1, seed, 40, lip=0.07, rise=0.05, wobble=0.28)
-        stone = rock(1, depth, seed, 520, 72, lip=0.07, wobble=0.28, peaks=2)
+        stone = rock(1, depth, seed, 1100, 72, lip=0.07, wobble=0.28, peaks=2)
         strands = join(add_roots(stone, 5, 1, 0.55, seed), "Roots")
         paint(turf, lambda c, n, p, s=seed: mix(grass_colour(s, 16)(c, n, Vector((p.x, p.y, max(p.z, 0)))), SOIL, -p.z * 14))
         paint(stone, rock_colour(seed, depth))
