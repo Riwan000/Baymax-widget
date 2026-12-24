@@ -701,6 +701,44 @@ def test_only_the_widget_that_owns_the_port_is_stopped(monkeypatch, lock_pid, ow
     assert commands == ([["taskkill", "/PID", "4242", "/F"]] if is_killed else [])
 
 
+def _restart_with(monkeypatch, exit_codes, answers_on_launch):
+    """Runs a restart where launch N exits with exit_codes[N] (None: keeps
+    running) and the service answers once answers_on_launch was started."""
+    from companion.dashboard import app_window
+
+    launches = []
+
+    class Process:
+        pid = 4242
+
+        def __init__(self, *args, **kwargs):
+            self.code = exit_codes[len(launches)]
+            launches.append(args)
+
+        def poll(self):
+            return self.code
+
+    def probe(port, timeout=0.6):
+        return {"source": app_window.SOURCE_HASH} if len(launches) >= answers_on_launch else None
+
+    monkeypatch.setattr(app_window, "stop_stale_daemon", lambda port: True)
+    monkeypatch.setattr(app_window, "RESTART_WAIT_SECONDS", 0.5)
+    monkeypatch.setattr(app_window, "RELAUNCH_DELAY_SECONDS", 0)
+    monkeypatch.setattr(app_window, "probe_server", probe)
+    monkeypatch.setattr(app_window.subprocess, "Popen", Process)
+    return app_window.restart_stale_daemon(TEST_PORT), len(launches)
+
+
+@pytest.mark.parametrize("exit_codes, answers_on_launch, expected", [
+    ([None], 1, (True, 1)),
+    ([0, None], 2, (True, 2)),  # the first one died: start it once more
+    ([1, 1], 3, (False, 2)),  # never a third time
+    ([None], 2, (False, 1)),  # running but silent: a second copy can't help
+])
+def test_a_replacement_that_dies_is_started_once_more(monkeypatch, exit_codes, answers_on_launch, expected):
+    assert _restart_with(monkeypatch, exit_codes, answers_on_launch) == expected
+
+
 def test_port_owner_finds_the_listening_process():
     import os
     import socket

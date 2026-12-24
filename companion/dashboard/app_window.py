@@ -12,6 +12,7 @@ Chromium engine is only in memory while the window is open.
 """
 
 import json
+import logging
 import os
 from pathlib import Path
 import subprocess
@@ -54,6 +55,7 @@ from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import QApplication, QMainWindow, QStackedWidget
 
 import status_store
+from logging_setup import LOG_PATH, configure_logging
 from permission_delivery import is_remotely_answerable
 from companion.dashboard.server import SOURCE_HASH, get_port
 from companion.dashboard.icon import (
@@ -65,6 +67,11 @@ from companion.dashboard.icon import (
     make_rafiq_pixmap,
     set_process_app_id,
 )
+
+logger = logging.getLogger("rafiq.console")
+# Not rafiq.log: Windows can't rotate a file that a second process, the widget,
+# has open.
+CONSOLE_LOG_PATH = LOG_PATH.with_name("console.log")
 
 INSTANCE_KEY = "rafiq-mission-control"
 # The pages of the window, by the name their rafiq:// links use.
@@ -150,6 +157,8 @@ then start Rafiq again.</p>''',
 )
 
 RESTART_WAIT_SECONDS = 30
+MAX_LAUNCHES = 2
+RELAUNCH_DELAY_SECONDS = 1
 PENDING_CHECK_MS = 1000
 # Past the hooks' own 120s limit nobody is listening for the answer any more. A
 # hook that crashed leaves its request on disk, and must not block updates.
@@ -181,10 +190,14 @@ def stop_stale_daemon(port):
     pid = info[0] if info and isinstance(info[0], int) else 0
     # Both have to agree: this runs without anyone clicking, and the pid in a
     # lock left by a crash can belong to any program by now.
-    if pid <= 0 or pid == os.getpid() or pid != port_owner(port):
-        return not server_alive(port)
+    owner = port_owner(port)
+    if pid <= 0 or pid == os.getpid() or pid != owner:
+        is_free = not server_alive(port)
+        logger.info("No widget stopped: lock pid %s, port owner %s, port free: %s", pid, owner, is_free)
+        return is_free
     # Not /T: a Console opened from the tray is a child of the widget, so
     # ending the whole tree closed the very window that asked for this.
+    logger.info("Stopping outdated widget, pid %s", pid)
     subprocess.run(
         ["taskkill", "/PID", str(pid), "/F"], capture_output=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), timeout=10,
@@ -193,26 +206,51 @@ def stop_stale_daemon(port):
         if not server_alive(port, timeout=0.2):
             return True
         time.sleep(0.1)
+    logger.warning("Port %s still answers after stopping pid %s", port, pid)
     return False
 
 
-def restart_stale_daemon(port):
-    """Replaces an outdated widget with one running this code. True only when
-    the new one answers and really is current."""
-    if not stop_stale_daemon(port):
-        return False
+def _launch_widget():
     exe = Path(sys.executable)
     pythonw = exe.with_name("pythonw.exe")
     if exe.name.lower() == "python.exe" and pythonw.exists():
         exe = pythonw
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "DETACHED_PROCESS", 0)
-    subprocess.Popen([str(exe), str(PROJECT_ROOT / "app.py")], cwd=str(PROJECT_ROOT), creationflags=flags)
+    process = subprocess.Popen(
+        [str(exe), str(PROJECT_ROOT / "app.py")], cwd=str(PROJECT_ROOT), creationflags=flags
+    )
+    logger.info("Started widget, pid %s", process.pid)
+    return process
+
+
+def restart_stale_daemon(port):
+    """Replaces an outdated widget with one running this code. True only when
+    the new one answers and really is current.
+
+    A replacement that exits before answering is started once more: the old
+    widget is already gone by then, so giving up leaves the user with none. One
+    that is still running is only waited for, since it holds the widget's lock
+    and a second copy would just exit."""
+    if not stop_stale_daemon(port):
+        return False
+    process = _launch_widget()
+    launches = 1
     deadline = time.monotonic() + RESTART_WAIT_SECONDS
     while time.monotonic() < deadline:
         info = probe_server(port, timeout=0.3)
         if info is not None:
-            return info.get("source") == SOURCE_HASH
+            is_current = info.get("source") == SOURCE_HASH
+            logger.info("Widget answers, current: %s", is_current)
+            return is_current
+        if launches < MAX_LAUNCHES and process.poll() is not None:
+            # Code 0 is how a widget leaves when it finds another one running.
+            logger.warning("Widget exited with code %s before answering; starting it again", process.poll())
+            time.sleep(RELAUNCH_DELAY_SECONDS)
+            process = _launch_widget()
+            launches += 1
+            deadline = time.monotonic() + RESTART_WAIT_SECONDS
         time.sleep(0.2)
+    logger.error("No answer from the widget after %s start(s); exit code %s", launches, process.poll())
     return False
 
 
@@ -412,6 +450,7 @@ class MissionControlWindow(QMainWindow):
         if self._is_updating:
             return
         self._is_updating = True
+        logger.info("Updating the widget")
         self._pending_deadline = time.monotonic() + MAX_PENDING_WAIT_SECONDS
         self._restart_when_idle()
 
@@ -419,6 +458,8 @@ class MissionControlWindow(QMainWindow):
         # The widget delivers the answer to a permission request, so ending it
         # now would throw away a click on Approve.
         if permission_is_pending() and time.monotonic() < self._pending_deadline:
+            if self._notice != WAITING_HTML:
+                logger.info("Waiting for a permission request to be answered")
             self._show_notice(WAITING_HTML)
             QTimer.singleShot(PENDING_CHECK_MS, self._restart_when_idle)
             return
@@ -429,8 +470,8 @@ class MissionControlWindow(QMainWindow):
     def _restart_in_background(self):
         try:
             is_current = restart_stale_daemon(self.port)
-        except (OSError, subprocess.SubprocessError) as error:
-            print(f"Rafiq could not be restarted: {error}", file=sys.stderr)
+        except (OSError, subprocess.SubprocessError):
+            logger.exception("Rafiq could not be restarted")
             is_current = False
         self._restart_done.emit(is_current)
 
@@ -475,6 +516,9 @@ def main():
     QLocalServer.removeServer(INSTANCE_KEY)
     instance_server = QLocalServer()
     instance_server.listen(INSTANCE_KEY)
+
+    # After the single-instance check: only one process may rotate the file.
+    configure_logging(CONSOLE_LOG_PATH)
 
     try:
         app.setWindowIcon(make_rafiq_icon())
