@@ -21,44 +21,48 @@ QLabel#countLabel {
     font-weight: 500;
 }
 
-QPushButton#hideButton {
+QPushButton#hideButton,
+QPushButton#collapseButton,
+QPushButton#densityButton,
+QPushButton#skydiveButton {
     background: transparent;
     color: #7fbaa1;
     border: none;
-    font-size: 13px;
-    padding: 2px 8px;
+    font-size: 12px;
+    padding: 0px;
     border-radius: 5px;
 }
-QPushButton#hideButton:hover {
+QPushButton#hideButton:hover,
+QPushButton#collapseButton:hover,
+QPushButton#densityButton:hover,
+QPushButton#skydiveButton:hover {
     background-color: rgba(0, 168, 107, 36);
     color: #f0fdf4;
+}
+QPushButton#densityButton[compact="true"] {
+    background-color: rgba(0, 168, 107, 28);
+    color: #d1fae5;
 }
 
-QPushButton#collapseButton {
-    background: transparent;
-    color: #7fbaa1;
-    border: none;
-    font-size: 11px;
-    padding: 2px 6px;
+QFrame#telemetryStrip {
+    background-color: rgba(4, 18, 14, 150);
+    border-top: 1px solid rgba(0, 168, 107, 35);
     border-radius: 5px;
-}
-QPushButton#collapseButton:hover {
-    background-color: rgba(0, 168, 107, 36);
-    color: #f0fdf4;
 }
 
 QPushButton#openrouterBadge,
 QPushButton#aicreditsBadge,
 QPushButton#claudeQuotaBadge,
 QPushButton#antigravityQuotaBadge {
-    background-color: rgba(0, 168, 107, 22);
-    border: 1px solid rgba(0, 168, 107, 60);
+    background-color: rgba(0, 168, 107, 20);
+    border: 1px solid rgba(0, 168, 107, 50);
     border-radius: 5px;
     color: #d1fae5;
-    font-size: 11px;
+    font-family: "Cascadia Mono", "Consolas", "Segoe UI", monospace;
+    font-size: 10px;
     font-weight: 600;
     padding: 2px 7px;
-    margin-right: 4px;
+    margin-right: 0px;
 }
 QPushButton#openrouterBadge:hover,
 QPushButton#aicreditsBadge:hover,
@@ -141,9 +145,54 @@ QLabel#taskLabel {
     font-size: 11px;
 }
 
+QFrame#permissionBanner {
+    background-color: rgba(69, 10, 10, 165);
+    border: 1px solid rgba(239, 68, 68, 150);
+    border-radius: 6px;
+}
+QLabel#permissionBannerLabel {
+    color: #fecaca;
+    font-size: 11px;
+    font-weight: 600;
+}
+QPushButton#permissionReviewBtn {
+    background-color: rgba(239, 68, 68, 55);
+    border: 1px solid rgba(239, 68, 68, 175);
+    border-radius: 5px;
+    color: #fef2f2;
+    font-size: 11px;
+    font-weight: 600;
+    padding: 2px 10px;
+}
+QPushButton#permissionReviewBtn:hover {
+    background-color: rgba(239, 68, 68, 110);
+    color: #ffffff;
+}
+
 QLabel#timeLabel {
     color: #7fbaa1;
+    font-family: "Cascadia Mono", "Consolas", "Segoe UI", monospace;
     font-size: 10px;
+}
+
+QPushButton#rowActionBtn {
+    background: transparent;
+    border: none;
+    border-radius: 4px;
+    padding: 0px;
+}
+QPushButton#rowActionBtn:hover {
+    background-color: rgba(0, 168, 107, 45);
+}
+
+QLabel#linkedTodoBadge {
+    color: #6ee7b7;
+    font-size: 10px;
+    font-weight: 500;
+    background-color: rgba(0, 168, 107, 18);
+    border: 1px solid rgba(0, 168, 107, 45);
+    border-radius: 4px;
+    padding: 1px 5px;
 }
 
 QLabel#tokenLabel,
@@ -151,12 +200,13 @@ QLabel#contextLabel,
 QLabel#sessionTotalLabel,
 QLabel#modelLabel {
     color: #a7f3d0;
+    font-family: "Cascadia Mono", "Consolas", "Segoe UI", monospace;
     font-size: 10px;
     font-weight: 600;
     background-color: rgba(0, 168, 107, 20);
     border: 1px solid rgba(0, 168, 107, 55);
     border-radius: 5px;
-    padding: 2px 6px;
+    padding: 1px 5px;
 }
 QLabel#tokenLabel[tokenTier="warn"],
 QLabel#contextLabel[tokenTier="warn"],
@@ -398,4 +448,204 @@ QPushButton#skydiveApproveBtn {
 QPushButton#skydiveApproveBtn:hover {
     background-color: rgba(0, 168, 107, 85);
     color: #ffffff;
+}
+
+/* --- Shared menus -------------------------------------------------------- */
+
+QMenu {
+    background-color: #061a14;
+    color: #d1fae5;
+    border: 1px solid rgba(0, 168, 107, 70);
+    border-radius: 6px;
+    padding: 4px;
+}
+QMenu::item {
+    padding: 6px 14px;
+    border-radius: 4px;
+}
+QMenu::item:selected {
+    background-color: rgba(0, 168, 107, 45);
+    color: #ffffff;
+}
+QMenu::item:disabled {
+    color: #2c6b55;
+}
+QMenu::separator {
+    height: 1px;
+    background: rgba(0, 168, 107, 35);
+    margin: 4px 6px;
+}
+
+/* --- Inline task capture ------------------------------------------------- */
+
+QFrame#todoInputFrame {
+    background-color: rgba(8, 51, 41, 210);
+    border: 1px solid rgba(0, 168, 107, 90);
+    border-radius: 6px;
+}
+QLineEdit#todoInput {
+    background: transparent;
+    border: none;
+    color: #f0fdf4;
+    font-size: 12px;
+    padding: 4px 6px;
+}
+
+/* --- Permission Popup (centralized) -------------------------------------- */
+
+QWidget#permRoot {
+    background-color: rgba(6, 26, 20, 248);
+    border: 1px solid rgba(0, 168, 107, 65);
+    border-radius: 8px;
+}
+QWidget#permCards {
+    background: transparent;
+}
+QFrame#permCard {
+    background-color: rgba(8, 51, 41, 200);
+    border: 1px solid rgba(255, 255, 255, 24);
+    border-radius: 6px;
+    margin: 2px 0px;
+}
+QFrame#permDivider {
+    background-color: rgba(0, 168, 107, 45);
+    min-height: 1px;
+    max-height: 1px;
+    border: none;
+}
+QLabel#permTitle {
+    color: #f0fdf4;
+    font-size: 13px;
+    font-weight: 600;
+}
+QLabel#permProject {
+    color: #f0fdf4;
+    font-size: 12px;
+    font-weight: 600;
+}
+QLabel#permToolBadge {
+    color: #a7f3d0;
+    background: rgba(0, 168, 107, 24);
+    border: 1px solid rgba(0, 168, 107, 60);
+    border-radius: 4px;
+    padding: 1px 5px;
+    font-size: 10px;
+}
+QLabel#permCountdownLabel {
+    color: #7fbaa1;
+    font-family: "Cascadia Mono", "Consolas", "Segoe UI", monospace;
+    font-size: 10px;
+}
+QTextEdit#permRequestText {
+    background: rgba(4, 18, 14, 130);
+    color: #a7f3d0;
+    border: none;
+    border-radius: 5px;
+    padding: 0px;
+}
+QLabel#permWarnLabel {
+    color: #fbbf24;
+    font-size: 10px;
+    font-weight: 600;
+}
+QPushButton#permCloseBtn {
+    background: transparent;
+    color: #7fbaa1;
+    border: none;
+    padding: 2px 6px;
+    border-radius: 5px;
+}
+QPushButton#permCloseBtn:hover {
+    background: rgba(0, 168, 107, 36);
+    color: #f0fdf4;
+}
+QPushButton#permJumpEndBtn {
+    background: rgba(245, 158, 11, 28);
+    color: #fde047;
+    border: 1px solid rgba(245, 158, 11, 110);
+    border-radius: 5px;
+    font-size: 10px;
+    font-weight: 600;
+    padding: 2px 8px;
+}
+QPushButton#permJumpEndBtn:hover {
+    background: rgba(245, 158, 11, 60);
+    color: #ffffff;
+}
+QPushButton#permAllowBtn {
+    background: rgba(0, 168, 107, 36);
+    color: #f0fdf4;
+    border: 1px solid #00a86b;
+    border-radius: 5px;
+    font-size: 12px;
+    font-weight: 600;
+    padding: 4px 14px;
+}
+QPushButton#permAllowBtn:hover {
+    background: #00a86b;
+    color: #ffffff;
+}
+QPushButton#permAllowBtn:disabled {
+    background: rgba(6, 26, 20, 120);
+    color: #144636;
+    border-color: #0d4234;
+}
+QPushButton#permDenyBtn {
+    background: rgba(239, 68, 68, 22);
+    color: #fecaca;
+    border: 1px solid rgba(239, 68, 68, 120);
+    border-radius: 5px;
+    font-size: 12px;
+    font-weight: 600;
+    padding: 4px 14px;
+}
+QPushButton#permDenyBtn:hover {
+    background: rgba(239, 68, 68, 70);
+    color: #ffffff;
+}
+QPushButton#permDenyBtn:disabled {
+    background: rgba(6, 26, 20, 120);
+    color: #144636;
+    border-color: #0d4234;
+}
+QPushButton#permNeutralBtn {
+    background: rgba(0, 168, 107, 15);
+    color: #a7f3d0;
+    border: 1px solid #2c6b55;
+    border-radius: 5px;
+    font-size: 12px;
+    font-weight: 600;
+    padding: 4px 14px;
+}
+QPushButton#permNeutralBtn:hover {
+    background: rgba(0, 168, 107, 40);
+    color: #ffffff;
+}
+QPushButton#permNeutralBtn:disabled {
+    background: rgba(6, 26, 20, 120);
+    color: #144636;
+    border-color: #0d4234;
+}
+
+/* --- Context bar (session row bottom hairline) --------------------------- */
+
+QProgressBar#contextBar {
+    background-color: rgba(0, 168, 107, 22);
+    border: none;
+    border-radius: 1px;
+    max-height: 2px;
+    min-height: 2px;
+}
+QProgressBar#contextBar::chunk {
+    background-color: #00a86b;
+    border-radius: 1px;
+}
+QProgressBar#contextBar[tokenTier="warn"]::chunk {
+    background-color: #f59e0b;
+}
+QProgressBar#contextBar[tokenTier="high"]::chunk {
+    background-color: #ea580c;
+}
+QProgressBar#contextBar[tokenTier="critical"]::chunk {
+    background-color: #ef4444;
 }

@@ -164,7 +164,8 @@ class TestCollapse:
         window = make_window()
         assert window._collapsed is False
         assert window.scroll_area.isVisibleTo(window)
-        assert window.collapse_button.text() == "▾"
+        assert not window.collapse_button.icon().isNull()
+        assert window.collapse_button.toolTip() == "Collapse"
 
     def test_collapse_hides_list_and_shrinks_height(self, status_dir, make_window):
         write_session(status_dir, "one", "running")
@@ -180,7 +181,7 @@ class TestCollapse:
 
         assert window._collapsed is True
         assert not window.scroll_area.isVisibleTo(window)
-        assert window.collapse_button.text() == "▸"
+        assert window.collapse_button.toolTip() == "Expand"
         assert window.height() < expanded_height
 
     def test_expand_restores_list_and_height(self, status_dir, make_window):
@@ -269,9 +270,9 @@ class TestPermissionState:
         assert row.task_label.text().startswith("Claude needs your permission")
 
         row.set_blink(True)
-        assert row.status_dot.property("blink") == "on"
+        assert row.accent_bar.property("blink") == "on"
         row.set_blink(False)
-        assert row.status_dot.property("blink") == "off"
+        assert row.accent_bar.property("blink") == "off"
         row.deleteLater()
 
     def test_non_permission_row_never_blinks(self, qapp):
@@ -279,7 +280,7 @@ class TestPermissionState:
 
         row = SessionRow(make_session())
         row.set_blink(True)
-        assert row.status_dot.property("blink") == "off"
+        assert row.accent_bar.property("blink") == "off"
         row.deleteLater()
 
 

@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QInputDialog,
     QLabel,
+    QLineEdit,
     QPushButton,
     QScrollArea,
     QVBoxLayout,
@@ -146,6 +147,28 @@ class TodoWindow(QWidget):
 
         layout.addWidget(header)
 
+        # Inline task input styled as part of the frameless panel instead of a
+        # jarring OS modal dialog. Shown when the user clicks + Add.
+        self.input_frame = QFrame()
+        self.input_frame.setObjectName("todoInputFrame")
+        input_layout = QHBoxLayout(self.input_frame)
+        input_layout.setContentsMargins(6, 2, 4, 2)
+        input_layout.setSpacing(4)
+        self.task_input = QLineEdit()
+        self.task_input.setObjectName("todoInput")
+        self.task_input.setPlaceholderText("New task… (Enter to save, Esc to cancel)")
+        self.task_input.returnPressed.connect(self._submit_inline_add)
+        input_layout.addWidget(self.task_input, 1)
+        cancel_input_btn = QPushButton("\u00d7")
+        cancel_input_btn.setObjectName("todoDrop")
+        cancel_input_btn.setFixedSize(20, 20)
+        cancel_input_btn.setCursor(Qt.PointingHandCursor)
+        cancel_input_btn.setToolTip("Cancel")
+        cancel_input_btn.clicked.connect(self._hide_inline_add)
+        input_layout.addWidget(cancel_input_btn)
+        self.input_frame.setVisible(False)
+        layout.addWidget(self.input_frame)
+
         self.scroll_area = QScrollArea()
         self.scroll_area.setWidgetResizable(True)
         self.scroll_area.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
@@ -190,6 +213,7 @@ class TodoWindow(QWidget):
             row.dropped.connect(self.manager.drop)
             self.list_layout.insertWidget(insert_at, row)
             insert_at += 1
+        self.list_layout.addStretch(1)
 
     def _on_starred(self, todo_id):
         # Clicking the star of the current must-win clears it; otherwise it
@@ -203,12 +227,27 @@ class TodoWindow(QWidget):
     # --- adding ------------------------------------------------------------
 
     def prompt_add(self):
-        """One-line capture. Reused by the tray's Add Task action and hotkey."""
-        text, ok = QInputDialog.getText(self, "Add Task", "Task:")
-        if ok and text.strip():
-            self.manager.add(text.strip())
-            return True
-        return False
+        """Reveals the inline task field and focuses it for fast capture."""
+        self.input_frame.setVisible(True)
+        self.task_input.clear()
+        self.task_input.setFocus()
+        return True
+
+    def _submit_inline_add(self):
+        text = self.task_input.text().strip()
+        if text:
+            self.manager.add(text)
+        self._hide_inline_add()
+
+    def _hide_inline_add(self):
+        self.task_input.clear()
+        self.input_frame.setVisible(False)
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key_Escape and self.input_frame.isVisible():
+            self._hide_inline_add()
+            return
+        super().keyPressEvent(event)
 
     # --- window chrome -----------------------------------------------------
 

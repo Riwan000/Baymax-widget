@@ -376,6 +376,7 @@ def main():
         _perm_state["popup"] = popup
 
     avatar.permission_clicked.connect(on_permission_clicked)
+    window.review_permissions_requested.connect(on_permission_clicked)
 
     # --- Hydration bottom-corner notification ---
     def _log_water_from_notification():

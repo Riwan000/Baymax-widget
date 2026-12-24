@@ -188,6 +188,48 @@ def make_icon(name: str, color: str = "#a7f3d0", size: int = 14) -> QIcon:
         path.lineTo(m + 2.8, s - m - 1.6)
         path.closeSubpath()
         p.drawPath(path)
+    elif name == "chevron_down":
+        cy = s / 2.0
+        path = QPainterPath()
+        path.moveTo(m + 1.4, cy - 1.8)
+        path.lineTo(s / 2.0, cy + 2.2)
+        path.lineTo(s - m - 1.4, cy - 1.8)
+        p.drawPath(path)
+    elif name == "chevron_right":
+        cx = s / 2.0
+        path = QPainterPath()
+        path.moveTo(cx - 1.8, m + 1.4)
+        path.lineTo(cx + 2.2, s / 2.0)
+        path.lineTo(cx - 1.8, s - m - 1.4)
+        p.drawPath(path)
+    elif name == "minus":
+        cy = s / 2.0
+        p.drawLine(QPointF(m + 1.6, cy), QPointF(s - m - 1.6, cy))
+    elif name == "close":
+        p.drawLine(QPointF(m + 2.0, m + 2.0), QPointF(s - m - 2.0, s - m - 2.0))
+        p.drawLine(QPointF(s - m - 2.0, m + 2.0), QPointF(m + 2.0, s - m - 2.0))
+    elif name == "copy":
+        back = QRectF(m + 2.6, m + 0.4, s - 2 * m - 3.0, s - 2 * m - 3.0)
+        p.drawRoundedRect(back, 1.2, 1.2)
+        front = QRectF(m + 0.4, m + 2.6, s - 2 * m - 3.0, s - 2 * m - 3.0)
+        p.drawRoundedRect(front, 1.2, 1.2)
+    elif name == "focus":
+        cx, cy = s / 2.0, s / 2.0
+        p.drawEllipse(QRectF(m + 1.6, m + 1.6, s - 2 * (m + 1.6), s - 2 * (m + 1.6)))
+        p.drawLine(QPointF(cx, m), QPointF(cx, m + 1.8))
+        p.drawLine(QPointF(cx, s - m), QPointF(cx, s - m - 1.8))
+        p.drawLine(QPointF(m, cy), QPointF(m + 1.8, cy))
+        p.drawLine(QPointF(s - m, cy), QPointF(s - m - 1.8, cy))
+    elif name == "density":
+        # Stacked horizontal bars: compact / detailed toggle glyph
+        p.drawLine(QPointF(m + 0.8, m + 2.2), QPointF(s - m - 0.8, m + 2.2))
+        p.drawLine(QPointF(m + 0.8, s / 2.0), QPointF(s - m - 0.8, s / 2.0))
+        p.drawLine(QPointF(m + 0.8, s - m - 2.2), QPointF(s - m - 0.8, s - m - 2.2))
+    elif name == "arrow_down":
+        cx = s / 2.0
+        p.drawLine(QPointF(cx, m + 1.2), QPointF(cx, s - m - 1.4))
+        p.drawLine(QPointF(cx, s - m - 1.4), QPointF(cx - 3.0, s - m - 4.4))
+        p.drawLine(QPointF(cx, s - m - 1.4), QPointF(cx + 3.0, s - m - 4.4))
     else:
         p.drawEllipse(QRectF(m + 1.0, m + 1.0, s - 2 * m - 2.0, s - 2 * m - 2.0))
 

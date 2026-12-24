@@ -1,13 +1,22 @@
-"""A single session row: status dot + accent bar, project name, task, time."""
+"""A single session row: accent bar, project name, task, metrics, and hover actions."""
 
 from pathlib import Path
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtGui import QFontMetrics, QIcon, QPixmap
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QVBoxLayout
+from PySide6.QtWidgets import (
+    QApplication,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QProgressBar,
+    QPushButton,
+    QVBoxLayout,
+    QWidget,
+)
 
 import status_store
-from ui.icons import make_tool_monogram_pixmap
+from ui.icons import make_icon, make_tool_monogram_pixmap
 
 ASSETS_DIR = Path(__file__).resolve().parent / "assets"
 
@@ -111,6 +120,7 @@ TASK_ELIDE_PADDING = 4
 # than Claude's; without a cap the pill's minimum size shoves the row wider
 # than the window and its right edge is clipped instead of elided.
 MODEL_LABEL_MAX_WIDTH = 150
+CONTEXT_BAR_MAX = 200_000
 
 
 def _personality_text(session):
@@ -130,12 +140,14 @@ def _apply_property(widget, name, value):
 class SessionRow(QFrame):
     clicked = Signal(object)
 
-    def __init__(self, session, parent=None):
+    def __init__(self, session, compact=False, parent=None):
         super().__init__(parent)
         self.setObjectName("sessionRow")
         self.session_id = session.session_id
         self._task_text = ""
         self._last_render_sig = None
+        self._compact = bool(compact)
+        self._hovered = False
         self.setCursor(Qt.PointingHandCursor)
 
         outer = QHBoxLayout(self)
@@ -147,17 +159,12 @@ class SessionRow(QFrame):
         self.accent_bar.setFixedWidth(4)
         outer.addWidget(self.accent_bar)
 
-        body = QVBoxLayout()
-        body.setContentsMargins(0, 8, 0, 8)
-        body.setSpacing(3)
+        self._body = QVBoxLayout()
+        self._body.setContentsMargins(0, 6 if self._compact else 8, 0, 5 if self._compact else 6)
+        self._body.setSpacing(3)
 
         header = QHBoxLayout()
         header.setSpacing(6)
-
-        self.status_dot = QLabel()
-        self.status_dot.setObjectName("statusDot")
-        self.status_dot.setFixedSize(8, 8)
-        header.addWidget(self.status_dot, alignment=Qt.AlignVCenter)
 
         self.tool_badge_label = QLabel()
         self.tool_badge_label.setObjectName("toolBadgeLabel")
@@ -182,9 +189,21 @@ class SessionRow(QFrame):
         self.time_label.setObjectName("timeLabel")
         header.addWidget(self.time_label, alignment=Qt.AlignVCenter)
 
-        body.addLayout(header)
+        # Quick-action buttons shown on hover in place of the relative time.
+        self.focus_btn = self._make_action_button("focus", "Focus terminal window")
+        self.focus_btn.clicked.connect(self._on_focus_clicked)
+        header.addWidget(self.focus_btn, alignment=Qt.AlignVCenter)
 
-        task_row = QHBoxLayout()
+        self.copy_cwd_btn = self._make_action_button("copy", "Copy project path")
+        self.copy_cwd_btn.clicked.connect(self._copy_cwd)
+        header.addWidget(self.copy_cwd_btn, alignment=Qt.AlignVCenter)
+
+        self._body.addLayout(header)
+
+        self._task_container = QWidget()
+        self._task_container.setAttribute(Qt.WA_TranslucentBackground)
+        task_row = QHBoxLayout(self._task_container)
+        task_row.setContentsMargins(0, 0, 0, 0)
         task_row.setSpacing(6)
 
         self.task_label = QLabel()
@@ -200,12 +219,15 @@ class SessionRow(QFrame):
         self.task_label.setMinimumWidth(0)
         task_row.addWidget(self.task_label, 1)
 
+        self.linked_todo_label = QLabel()
+        self.linked_todo_label.setObjectName("linkedTodoBadge")
+        self.linked_todo_label.setVisible(False)
+        task_row.addWidget(self.linked_todo_label, alignment=Qt.AlignVCenter)
+
         # Model and context pills share the task/prompt line rather than the
         # header, since they're per-turn details like the task text next to
         # them - not identity info like the project name and per-turn token
-        # pill above. Model sits directly left of context so the two form one
-        # pill cluster right-aligned under the token pill, instead of
-        # spreading across the row.
+        # pill above.
         self.model_label = QLabel()
         self.model_label.setObjectName("modelLabel")
         task_row.addWidget(self.model_label, alignment=Qt.AlignVCenter)
@@ -223,11 +245,59 @@ class SessionRow(QFrame):
         self.session_total_label.setObjectName("sessionTotalLabel")
         task_row.addWidget(self.session_total_label, alignment=Qt.AlignVCenter)
 
-        body.addLayout(task_row)
+        self._body.addWidget(self._task_container)
 
-        outer.addLayout(body)
+        # Hairline context pressure bar along the bottom edge of the row.
+        self.context_bar = QProgressBar()
+        self.context_bar.setObjectName("contextBar")
+        self.context_bar.setTextVisible(False)
+        self.context_bar.setRange(0, CONTEXT_BAR_MAX)
+        self.context_bar.setValue(0)
+        self.context_bar.setVisible(False)
+        self._body.addWidget(self.context_bar)
 
+        outer.addLayout(self._body)
+
+        self._sync_hover_actions()
+        self._task_container.setVisible(not self._compact)
         self.update_session(session)
+
+    def _make_action_button(self, icon_name, tooltip):
+        btn = QPushButton()
+        btn.setObjectName("rowActionBtn")
+        btn.setIcon(make_icon(icon_name, "#a7f3d0", 12))
+        btn.setIconSize(QSize(12, 12))
+        btn.setFixedSize(18, 18)
+        btn.setCursor(Qt.PointingHandCursor)
+        btn.setToolTip(tooltip)
+        btn.setVisible(False)
+        return btn
+
+    def _on_focus_clicked(self):
+        # A method, not a lambda: one holding self kept removed rows alive until
+        # Python's collector ran, which can be on a thread Qt must not be freed on.
+        self.clicked.emit(self.session)
+
+    def _copy_cwd(self):
+        if not self.session.cwd:
+            return
+        clipboard = QApplication.clipboard()
+        if clipboard is not None:
+            clipboard.setText(self.session.cwd)
+
+    def _sync_hover_actions(self):
+        show_actions = self._hovered
+        self.focus_btn.setVisible(show_actions)
+        self.copy_cwd_btn.setVisible(show_actions and bool(getattr(self, "session", None) and self.session.cwd))
+        self.time_label.setVisible(not show_actions)
+
+    def set_compact(self, compact):
+        compact = bool(compact)
+        if compact == self._compact:
+            return
+        self._compact = compact
+        self._task_container.setVisible(not self._compact)
+        self._body.setContentsMargins(0, 5 if self._compact else 8, 0, 5 if self._compact else 6)
 
     def update_session(self, session):
         self.session = session
@@ -257,9 +327,7 @@ class SessionRow(QFrame):
 
         _apply_property(self, "status", session.display_status)
         _apply_property(self.accent_bar, "status", session.display_status)
-        _apply_property(self.status_dot, "status", session.display_status)
-        for widget in (self.accent_bar, self.status_dot):
-            _apply_property(widget, "blink", "off")
+        _apply_property(self.accent_bar, "blink", "off")
 
         tool_name = session.tool.lower() if hasattr(session, "tool") and session.tool else "claude"
         pixmap = get_tool_pixmap(tool_name, size=16)
@@ -279,12 +347,14 @@ class SessionRow(QFrame):
             self._task_text = session.task or STATUS_LABELS.get(session.display_status, "")
         self._apply_task_elide()
 
+        if linked:
+            fm = QFontMetrics(self.linked_todo_label.font())
+            self.linked_todo_label.setText(fm.elidedText(str(linked), Qt.ElideRight, 96))
+            self.linked_todo_label.setToolTip(f"Linked task: {linked}")
+        self.linked_todo_label.setVisible(bool(linked))
+
         tool_display = tool_name.capitalize()
         status_word = STATUS_LABELS.get(session.display_status, session.display_status)
-        # The current-window figure is what the pill shows; cumulative is only
-        # surfaced when it differs (OpenCode). Rows written before this field
-        # existed, and hook rows, carry only context_tokens - fall back to it
-        # so the window is never a bogus 0.
         window_value = session.context_window or session.context_tokens
         tooltip_lines = [f"[{tool_display}] {session.project} — {status_word}", session.task or "(no task yet)"]
         if session.has_tokens:
@@ -300,9 +370,6 @@ class SessionRow(QFrame):
                 )
         if session.has_model:
             tooltip_lines.append(f"Model: {session.model}")
-        # A to-do linked to this session's project (set by app.py's poller),
-        # so the row reminds you what this session is supposed to finish.
-        linked = getattr(session, "linked_todo", None)
         if linked:
             tooltip_lines.append(f"Task: {linked}")
         tooltip_lines.append(session.cwd)
@@ -317,13 +384,16 @@ class SessionRow(QFrame):
         self.token_label.setVisible(session.has_tokens)
 
         if window_value:
+            tier = status_store.token_tier(window_value)
             self.context_label.setText(f"{status_store.format_tokens(window_value)} ctx")
-            _apply_property(
-                self.context_label, "tokenTier", status_store.token_tier(window_value)
-            )
+            _apply_property(self.context_label, "tokenTier", tier)
+            self.context_bar.setValue(min(CONTEXT_BAR_MAX, int(window_value)))
+            _apply_property(self.context_bar, "tokenTier", tier)
         else:
             self.context_label.setText("")
+            self.context_bar.setValue(0)
         self.context_label.setVisible(bool(window_value))
+        self.context_bar.setVisible(bool(window_value))
 
         show_total = session.context_tokens > 0 and session.context_tokens != window_value
         if show_total:
@@ -344,18 +414,28 @@ class SessionRow(QFrame):
         self.model_label.setVisible(session.has_model)
 
         self.time_label.setText(time_text)
+        self._sync_hover_actions()
 
     def set_blink(self, on):
         if self.session.display_status != "permission":
             return
         state = "on" if on else "off"
-        for widget in (self.accent_bar, self.status_dot):
-            _apply_property(widget, "blink", state)
+        _apply_property(self.accent_bar, "blink", state)
 
     def _apply_task_elide(self):
         available = max(TASK_ELIDE_MIN_WIDTH, self.task_label.width() - TASK_ELIDE_PADDING)
         fm = QFontMetrics(self.task_label.font())
         self.task_label.setText(fm.elidedText(self._task_text, Qt.ElideRight, available))
+
+    def enterEvent(self, event):
+        self._hovered = True
+        self._sync_hover_actions()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self._hovered = False
+        self._sync_hover_actions()
+        super().leaveEvent(event)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)

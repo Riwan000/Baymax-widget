@@ -30,15 +30,29 @@ automatically when all sessions are resolved.
 
 import html
 import math
+import os
+import re
+import time
+from pathlib import Path
 
 from PySide6.QtCore import QPoint, QRect, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QFont, QPainter, QRegion, QTextCursor, QTextOption
+from PySide6.QtGui import (
+    QColor,
+    QFont,
+    QPainter,
+    QRegion,
+    QSyntaxHighlighter,
+    QTextCharFormat,
+    QTextCursor,
+    QTextOption,
+)
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
     QHBoxLayout,
     QLabel,
     QLayout,
+    QProgressBar,
     QPushButton,
     QScrollArea,
     QSizePolicy,
@@ -51,6 +65,8 @@ import permission_delivery
 import status_store
 from ui.icons import make_icon
 from ui.permission_relay import deliver_in_background
+
+STYLE_PATH = Path(__file__).with_name("style.qss")
 
 FAILURE_MESSAGES = {
     permission_delivery.STATUS_EXPIRED: "Request expired — respond in the terminal.",
@@ -222,6 +238,49 @@ def _is_on_the_glass(rect, screen):
     return left.isEmpty()
 
 
+def _permission_wait_seconds():
+    raw = os.environ.get("WIDGET_PERMISSION_WAIT_SECONDS", "20")
+    try:
+        return max(1, min(110, int(raw)))
+    except ValueError:
+        return 20
+
+
+class RequestHighlighter(QSyntaxHighlighter):
+    """Colours structured request labels and safety warnings without HTML."""
+
+    _LABEL_RE = re.compile(r"【[^】\n]+】")
+
+    def __init__(self, document):
+        super().__init__(document)
+        self._sandbox_fmt = QTextCharFormat()
+        self._sandbox_fmt.setForeground(QColor("#fca5a5"))
+        self._sandbox_fmt.setFontWeight(QFont.Bold)
+
+        self._label_fmt = QTextCharFormat()
+        self._label_fmt.setForeground(QColor("#5eead4"))
+        self._label_fmt.setFontWeight(QFont.DemiBold)
+
+        self._add_fmt = QTextCharFormat()
+        self._add_fmt.setForeground(QColor("#6ee7b7"))
+
+        self._del_fmt = QTextCharFormat()
+        self._del_fmt.setForeground(QColor("#fda4af"))
+
+    def highlightBlock(self, text):
+        if "SANDBOX OFF" in text:
+            self.setFormat(0, len(text), self._sandbox_fmt)
+            return
+        if text.startswith("│ +") or text.startswith("+ "):
+            self.setFormat(0, len(text), self._add_fmt)
+            return
+        if text.startswith("│ -") or text.startswith("- "):
+            self.setFormat(0, len(text), self._del_fmt)
+            return
+        for match in self._LABEL_RE.finditer(text):
+            self.setFormat(match.start(), match.end() - match.start(), self._label_fmt)
+
+
 class RequestText(QTextEdit):
     """The request, as tall as it needs to be up to a limit, then scrolling.
 
@@ -233,6 +292,7 @@ class RequestText(QTextEdit):
 
     def __init__(self, text, parent=None):
         super().__init__(parent)
+        self.setObjectName("permRequestText")
         # Painting is what starts a look, so there is none before the layout is
         # settled or while the card is hidden. The timer puts it after the
         # painting, where the answer may change other widgets.
@@ -244,11 +304,11 @@ class RequestText(QTextEdit):
         font = QFont("Consolas", 9)
         font.setFamilies(REQUEST_FONTS)
         self.setFont(font)
-        self.setStyleSheet("QTextEdit { background: transparent; color: #a7f3d0; border: none; }")
         self.setWordWrapMode(QTextOption.WrapAtWordBoundaryOrAnywhere)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.setPlainText(permission_delivery.force_left_to_right(text))
+        self._highlighter = RequestHighlighter(self.document())
         self._max_height = REQUEST_TEXT_MAX_HEIGHT
         self.fit_height(POPUP_WIDTH)
 
@@ -322,14 +382,6 @@ class PermissionCard(QFrame):
         self._choice_buttons = []  # (token, button)
 
         self.setObjectName("permCard")
-        self.setStyleSheet("""
-            QFrame#permCard {
-                background-color: rgba(8, 51, 41, 200);
-                border: 1px solid rgba(255, 255, 255, 24);
-                border-radius: 6px;
-                margin: 2px 0px;
-            }
-        """)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(CARD_SIDE_MARGIN, 8, CARD_SIDE_MARGIN, 10)
@@ -345,22 +397,34 @@ class PermissionCard(QFrame):
         header.addWidget(alert_icon)
 
         project = ElidedLabel(str(session.project))
-        project.setFont(QFont("Segoe UI", 10, QFont.DemiBold))
-        project.setStyleSheet("color: #f0fdf4;")
+        project.setObjectName("permProject")
         header.addWidget(project)
         self._project_label = project
 
         header.addStretch()
 
+        self._countdown_label = QLabel("")
+        self._countdown_label.setObjectName("permCountdownLabel")
+        self._countdown_label.setVisible(False)
+        header.addWidget(self._countdown_label)
+
         tool_badge = QLabel(f"[{str(session.tool)[:MAX_TOOL_CHARS]}]")
-        tool_badge.setFont(QFont("Segoe UI", 9))
-        tool_badge.setStyleSheet(
-            "color: #a7f3d0; background: rgba(0, 168, 107, 24);"
-            " border: 1px solid rgba(0, 168, 107, 60); border-radius: 4px; padding: 1px 5px;"
-        )
+        tool_badge.setObjectName("permToolBadge")
         header.addWidget(tool_badge)
 
         layout.addLayout(header)
+
+        # Countdown bar for remotely answerable prompts so users see time left
+        # before Claude Code falls back to the terminal.
+        self._wait_seconds = _permission_wait_seconds()
+        self._countdown_bar = QProgressBar()
+        self._countdown_bar.setObjectName("contextBar")
+        self._countdown_bar.setTextVisible(False)
+        self._countdown_bar.setRange(0, self._wait_seconds)
+        self._countdown_bar.setValue(self._wait_seconds)
+        self._countdown_bar.setVisible(permission_delivery.is_remotely_answerable(session))
+        layout.addWidget(self._countdown_bar)
+        self.update_countdown()
 
         # --- Message text ---
         self._text_view = RequestText(_request_text(session))
@@ -368,9 +432,8 @@ class PermissionCard(QFrame):
         layout.addWidget(self._text_view)
 
         self._cut_label = QLabel(permission_delivery.cut_notice(session))
+        self._cut_label.setObjectName("permWarnLabel")
         self._cut_label.setWordWrap(True)
-        self._cut_label.setFont(QFont("Segoe UI", 9, QFont.DemiBold))
-        self._cut_label.setStyleSheet("color: #fbbf24;")
         self._cut_label.setVisible(self._is_cut)
         layout.addWidget(self._cut_label)
 
@@ -378,9 +441,8 @@ class PermissionCard(QFrame):
         btn_row = WrappingRow(spacing=6)
 
         self._error_label = QLabel("")
+        self._error_label.setObjectName("permWarnLabel")
         self._error_label.setWordWrap(True)
-        self._error_label.setFont(QFont("Segoe UI", 8))
-        self._error_label.setStyleSheet("color: #fbbf24;")
         self._error_label.hide()
 
         if permission_delivery.is_remotely_answerable(session):
@@ -392,8 +454,7 @@ class PermissionCard(QFrame):
                 self._add_focus_button(btn_row)
         else:
             notice = QLabel(TERMINAL_ONLY_TEXT)
-            notice.setFont(QFont("Segoe UI", 9))
-            notice.setStyleSheet("color: #fbbf24;")
+            notice.setObjectName("permWarnLabel")
             btn_row.addWidget(notice)
             self._add_focus_button(btn_row)
 
@@ -403,15 +464,30 @@ class PermissionCard(QFrame):
         # Below the buttons, and with its room kept while it is hidden, so that
         # its coming and going never moves a button under the pointer - not on
         # this card, nor on the ones below it.
+        hint_row = QWidget()
+        hint_layout = QHBoxLayout(hint_row)
+        hint_layout.setContentsMargins(0, 0, 0, 0)
+        hint_layout.setSpacing(6)
         self._hint_label = QLabel(UNREAD_TEXT)
+        self._hint_label.setObjectName("permWarnLabel")
         self._hint_label.setWordWrap(True)
-        self._hint_label.setFont(QFont("Segoe UI", 8))
-        self._hint_label.setStyleSheet("color: #fbbf24;")
-        policy = self._hint_label.sizePolicy()
+        hint_layout.addWidget(self._hint_label, 1)
+
+        self._jump_end_btn = QPushButton("End")
+        self._jump_end_btn.setObjectName("permJumpEndBtn")
+        self._jump_end_btn.setIcon(make_icon("arrow_down", "#fde047", 11))
+        self._jump_end_btn.setIconSize(QSize(11, 11))
+        self._jump_end_btn.setCursor(Qt.PointingHandCursor)
+        self._jump_end_btn.setToolTip("Scroll to the end of this request")
+        self._jump_end_btn.clicked.connect(self._jump_to_end)
+        hint_layout.addWidget(self._jump_end_btn)
+
+        self._hint_row = hint_row
+        policy = hint_row.sizePolicy()
         policy.setRetainSizeWhenHidden(self._waits_for_reading())
-        self._hint_label.setSizePolicy(policy)
-        self._hint_label.hide()
-        layout.addWidget(self._hint_label)
+        hint_row.setSizePolicy(policy)
+        hint_row.hide()
+        layout.addWidget(hint_row)
         layout.addWidget(self._error_label)
         self._update_buttons()
 
@@ -438,6 +514,26 @@ class PermissionCard(QFrame):
         # before the layout gets around to telling the text.
         self._text_view.fit_height(width - 2 * CARD_SIDE_MARGIN)
 
+    def update_countdown(self):
+        if not permission_delivery.is_remotely_answerable(self.session):
+            self._countdown_bar.setVisible(False)
+            self._countdown_label.setVisible(False)
+            return
+        elapsed = max(0.0, time.time() - float(self.session.updated_at or time.time()))
+        remaining = max(0, int(round(self._wait_seconds - elapsed)))
+        self._countdown_bar.setValue(remaining)
+        self._countdown_label.setText(f"{remaining}s")
+        self._countdown_label.setVisible(True)
+        tier = "critical" if remaining <= 5 else ("warn" if remaining <= 10 else "")
+        if self._countdown_bar.property("tokenTier") != tier:
+            self._countdown_bar.setProperty("tokenTier", tier)
+            self._countdown_bar.style().unpolish(self._countdown_bar)
+            self._countdown_bar.style().polish(self._countdown_bar)
+
+    def _jump_to_end(self):
+        bar = self._text_view.verticalScrollBar()
+        bar.setValue(bar.maximum())
+
     def _on_end_checked(self, obstacle):
         if not self._waits_for_reading():
             return
@@ -447,22 +543,13 @@ class PermissionCard(QFrame):
             self._update_buttons()
         else:
             self._hint_label.setText(obstacle)
-        self._hint_label.setVisible(bool(obstacle))
+            self._jump_end_btn.setVisible(obstacle == UNREAD_TEXT)
+        self._hint_row.setVisible(bool(obstacle))
 
     def _add_focus_button(self, btn_row):
         focus_btn = QPushButton("Focus terminal")
-        focus_btn.setFont(QFont("Segoe UI", 9, QFont.Bold))
+        focus_btn.setObjectName("permNeutralBtn")
         focus_btn.setCursor(Qt.PointingHandCursor)
-        focus_btn.setStyleSheet("""
-            QPushButton {
-                background: rgba(0, 168, 107, 15);
-                color: #a7f3d0;
-                border: 1px solid #2c6b55;
-                border-radius: 6px;
-                padding: 4px 14px;
-            }
-            QPushButton:hover { background: rgba(0, 168, 107, 40); color: #ffffff; }
-        """)
         focus_btn.clicked.connect(self._on_focus)
         btn_row.addWidget(focus_btn)
         self._focus_btn = focus_btn
@@ -478,49 +565,12 @@ class PermissionCard(QFrame):
     def _add_choice_buttons(self, btn_row, choices):
         for token in choices:
             label = _choice_label(token)
-            color = _choice_color(token)
-            is_allow = token.lower() in ("y", "yes", "allow", "always")
+            low = token.lower()
+            is_allow = low in ("y", "yes", "allow", "always")
+            is_deny = low in ("n", "no", "deny", "block", "never")
             btn = QPushButton(label)
-            btn.setFont(QFont("Segoe UI", 9, QFont.Bold))
+            btn.setObjectName("permAllowBtn" if is_allow else ("permDenyBtn" if is_deny else "permNeutralBtn"))
             btn.setCursor(Qt.PointingHandCursor)
-            if is_allow:
-                btn.setStyleSheet(f"""
-                    QPushButton {{
-                        background: rgba(0, 168, 107, 36);
-                        color: #f0fdf4;
-                        border: 1px solid {color};
-                        border-radius: 5px;
-                        padding: 4px 14px;
-                    }}
-                    QPushButton:hover {{
-                        background: {color};
-                        color: #ffffff;
-                    }}
-                    QPushButton:disabled {{
-                        background: rgba(6, 26, 20, 120);
-                        color: #144636;
-                        border-color: #0d4234;
-                    }}
-                """)
-            else:
-                btn.setStyleSheet(f"""
-                    QPushButton {{
-                        background: rgba(0, 168, 107, 18);
-                        color: #a7f3d0;
-                        border: 1px solid {color};
-                        border-radius: 5px;
-                        padding: 4px 14px;
-                    }}
-                    QPushButton:hover {{
-                        background: rgba(0, 168, 107, 42);
-                        color: #ffffff;
-                    }}
-                    QPushButton:disabled {{
-                        background: rgba(6, 26, 20, 120);
-                        color: #144636;
-                        border-color: #0d4234;
-                    }}
-                """)
             btn.clicked.connect(lambda checked=False, t=token: self._on_choice(t))
             btn_row.addWidget(btn)
             self._choice_buttons.append((token, btn))
@@ -594,13 +644,8 @@ class PermissionPopup(QWidget):
 
         self._root = QWidget(self)
         self._root.setObjectName("permRoot")
-        self._root.setStyleSheet("""
-            QWidget#permRoot {
-                background-color: rgba(6, 26, 20, 248);
-                border: 1px solid rgba(0, 168, 107, 65);
-                border-radius: 8px;
-            }
-        """)
+        if STYLE_PATH.exists():
+            self.setStyleSheet(STYLE_PATH.read_text(encoding="utf-8"))
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -613,38 +658,29 @@ class PermissionPopup(QWidget):
         # Title row
         title_row = QHBoxLayout()
         title = QLabel("Permission Request")
-        title.setFont(QFont("Segoe UI", 10, QFont.DemiBold))
-        title.setStyleSheet("color: #f0fdf4;")
+        title.setObjectName("permTitle")
         title_row.addWidget(title)
         title_row.addStretch()
 
-        close_btn = QPushButton("✕")
-        close_btn.setFont(QFont("Segoe UI", 10))
+        close_btn = QPushButton("")
+        close_btn.setObjectName("permCloseBtn")
+        close_btn.setIcon(make_icon("close", "#7fbaa1", 12))
+        close_btn.setIconSize(QSize(12, 12))
+        close_btn.setFixedSize(22, 22)
         close_btn.setCursor(Qt.PointingHandCursor)
-        close_btn.setStyleSheet("""
-            QPushButton {
-                background: transparent;
-                color: #7fbaa1;
-                border: none;
-                padding: 2px 6px;
-                border-radius: 5px;
-            }
-            QPushButton:hover { background: rgba(0, 168, 107, 36); color: #f0fdf4; }
-        """)
         close_btn.clicked.connect(self.close)
         title_row.addWidget(close_btn)
         self._layout.addLayout(title_row)
 
         # Divider
         div = QFrame()
+        div.setObjectName("permDivider")
         div.setFrameShape(QFrame.HLine)
-        div.setStyleSheet("background-color: rgba(0, 168, 107, 45); min-height: 1px; max-height: 1px; border: none;")
         self._layout.addWidget(div)
 
         # Cards container
         cards = QWidget()
         cards.setObjectName("permCards")
-        cards.setStyleSheet("QWidget#permCards { background: transparent; }")
         self._cards_layout = QVBoxLayout(cards)
         self._cards_layout.setContentsMargins(0, 0, 0, 0)
         self._cards_layout.setSpacing(6)
@@ -729,6 +765,13 @@ class PermissionPopup(QWidget):
         self._fit_to_screen()
         for card in self._cards.values():
             card.look_again()
+            card.update_countdown()
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key_Escape:
+            self.close()
+            return
+        super().keyPressEvent(event)
 
     def position_above(self, x, y, width=190):
         """Position the popup above the Rafiq avatar."""

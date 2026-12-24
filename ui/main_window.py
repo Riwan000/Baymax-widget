@@ -1,9 +1,10 @@
 """Frameless, translucent, always-on-top window listing Claude Code sessions."""
 
 import json
+import sys
 from pathlib import Path
 
-from PySide6.QtCore import QPoint, QProcess, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QEasingCurve, QPoint, QProcess, QPropertyAnimation, QRect, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import (
     QApplication,
@@ -163,9 +164,27 @@ class DragHeader(QFrame):
         super().mouseReleaseEvent(event)
 
 
+def _apply_dwm_shadow(widget):
+    """Best-effort Windows 11 rounded corners + subtle shadow for frameless windows."""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        hwnd = int(widget.winId())
+        if not hwnd:
+            return
+        dwmapi = ctypes.windll.dwmapi
+        # DWMWA_WINDOW_CORNER_PREFERENCE = 33, DWMWCP_ROUND = 2
+        pref = ctypes.c_int(2)
+        dwmapi.DwmSetWindowAttribute(hwnd, 33, ctypes.byref(pref), ctypes.sizeof(pref))
+    except Exception:
+        pass
+
+
 class MainWindow(QWidget):
     hidden_to_tray = Signal()
     permission_state_changed = Signal(bool)  # True while any session needs permission
+    review_permissions_requested = Signal(list)  # list of waiting sessions
     token_warning = Signal(str, int)  # project, total tokens - fires once per session
     session_inactive = Signal(str)  # project - fires when a session is removed due to inactivity
     task_completed = Signal(object)  # session - fires when a session completes a task
@@ -194,6 +213,9 @@ class MainWindow(QWidget):
         self._prev_statuses = {}  # session_id -> status for transition detection
         self._blink_on = False
         self._collapsed = bool(geometry.get("collapsed", False))
+        self._compact = bool(geometry.get("compact", False))
+        self._pending_sessions = []
+        self._height_anim = None
         self._anchor_avatar = None
         self._recent_expanded = bool(geometry.get("recentExpanded", False))
         self._last_recent_sig = None
@@ -201,6 +223,8 @@ class MainWindow(QWidget):
         self._build_ui()
         self.setStyleSheet(STYLE_PATH.read_text(encoding="utf-8"))
         self._apply_collapsed_state()
+        self._apply_compact_state()
+        _apply_dwm_shadow(self)
 
         self._blink_timer = QTimer(self)
         self._blink_timer.timeout.connect(self._toggle_blink)
@@ -259,56 +283,21 @@ class MainWindow(QWidget):
 
         header_layout.addStretch(1)
 
-        quota_button = QPushButton("...")
-        quota_button.setObjectName("claudeQuotaBadge")
-        quota_button.setIcon(make_icon("quota"))
-        quota_button.setIconSize(QSize(13, 13))
-        quota_button.setCursor(Qt.PointingHandCursor)
-        quota_button.clicked.connect(self._on_claude_quota_clicked)
-        quota_button.setToolTip("Claude plan usage (click to refresh)")
-        quota_button.setVisible(False)  # stays hidden until a plan quota is actually available
-        self.claude_quota_button = quota_button
-        header_layout.addWidget(quota_button)
-
-        antigravity_button = QPushButton("...")
-        antigravity_button.setObjectName("antigravityQuotaBadge")
-        antigravity_button.setIcon(QIcon(make_tool_monogram_pixmap("antigravity", 13)))
-        antigravity_button.setIconSize(QSize(13, 13))
-        antigravity_button.setCursor(Qt.PointingHandCursor)
-        antigravity_button.clicked.connect(self._on_antigravity_quota_clicked)
-        antigravity_button.setToolTip("Antigravity plan usage (click to refresh)")
-        antigravity_button.setVisible(False)  # hidden while Antigravity isn't running
-        self.antigravity_quota_button = antigravity_button
-        header_layout.addWidget(antigravity_button)
-
-        credits_button = QPushButton("...")
-        credits_button.setObjectName("openrouterBadge")
-        credits_button.setIcon(make_icon("credits"))
-        credits_button.setIconSize(QSize(13, 13))
-        credits_button.setCursor(Qt.PointingHandCursor)
-        credits_button.setContextMenuPolicy(Qt.CustomContextMenu)
-        credits_button.customContextMenuRequested.connect(self._show_credits_context_menu)
-        credits_button.clicked.connect(self._on_credits_clicked)
-        credits_button.setToolTip("OpenRouter Balance (click to refresh, right-click for options)")
-        self.credits_button = credits_button
-        header_layout.addWidget(credits_button)
-
-        # AICredits is billed in rupees, so the badge shows the amount only -
-        # a word would crowd the 340px header next to the OpenRouter badge.
-        aicredits_button = QPushButton("₹ ...")
-        aicredits_button.setObjectName("aicreditsBadge")
-        aicredits_button.setCursor(Qt.PointingHandCursor)
-        aicredits_button.setContextMenuPolicy(Qt.CustomContextMenu)
-        aicredits_button.customContextMenuRequested.connect(self._show_aicredits_context_menu)
-        aicredits_button.clicked.connect(self._on_aicredits_clicked)
-        aicredits_button.setToolTip("AICredits balance (click to refresh, right-click for options)")
-        self.aicredits_button = aicredits_button
-        header_layout.addWidget(aicredits_button)
+        density_button = QPushButton("")
+        density_button.setObjectName("densityButton")
+        density_button.setIcon(make_icon("density", "#7fbaa1", 13))
+        density_button.setIconSize(QSize(13, 13))
+        density_button.setFixedSize(22, 22)
+        density_button.setCursor(Qt.PointingHandCursor)
+        density_button.setToolTip("Toggle compact / detailed rows")
+        density_button.clicked.connect(self._on_density_clicked)
+        self.density_button = density_button
+        header_layout.addWidget(density_button)
 
         skydive_button = QPushButton("")
-        skydive_button.setObjectName("collapseButton")
-        skydive_button.setIcon(make_icon("assistant"))
-        skydive_button.setIconSize(QSize(14, 14))
+        skydive_button.setObjectName("skydiveButton")
+        skydive_button.setIcon(make_icon("assistant", "#7fbaa1", 13))
+        skydive_button.setIconSize(QSize(13, 13))
         skydive_button.setFixedSize(22, 22)
         skydive_button.setCursor(Qt.PointingHandCursor)
         skydive_button.setToolTip("Open Screen Assistant (Ctrl+Alt+K)")
@@ -316,22 +305,44 @@ class MainWindow(QWidget):
         self.skydive_button = skydive_button
         header_layout.addWidget(skydive_button)
 
-        collapse_button = QPushButton("▾")
+        collapse_button = QPushButton("")
         collapse_button.setObjectName("collapseButton")
+        collapse_button.setIconSize(QSize(13, 13))
         collapse_button.setFixedSize(22, 22)
         collapse_button.setCursor(Qt.PointingHandCursor)
         collapse_button.clicked.connect(self._on_collapse_clicked)
         self.collapse_button = collapse_button
         header_layout.addWidget(collapse_button)
 
-        hide_button = QPushButton("–")
+        hide_button = QPushButton("")
         hide_button.setObjectName("hideButton")
+        hide_button.setIcon(make_icon("minus", "#7fbaa1", 13))
+        hide_button.setIconSize(QSize(13, 13))
         hide_button.setFixedSize(22, 22)
         hide_button.setCursor(Qt.PointingHandCursor)
+        hide_button.setToolTip("Hide to tray")
         hide_button.clicked.connect(self._on_hide_clicked)
         header_layout.addWidget(hide_button)
 
         layout.addWidget(header)
+
+        # Sticky permission callout bar so waiting sessions can be reviewed in
+        # one click straight from the widget without hunting for the avatar.
+        self.permission_banner = QFrame()
+        self.permission_banner.setObjectName("permissionBanner")
+        banner_layout = QHBoxLayout(self.permission_banner)
+        banner_layout.setContentsMargins(10, 6, 8, 6)
+        banner_layout.setSpacing(8)
+        self.permission_banner_label = QLabel("")
+        self.permission_banner_label.setObjectName("permissionBannerLabel")
+        banner_layout.addWidget(self.permission_banner_label, 1)
+        self.permission_review_button = QPushButton("Review")
+        self.permission_review_button.setObjectName("permissionReviewBtn")
+        self.permission_review_button.setCursor(Qt.PointingHandCursor)
+        self.permission_review_button.clicked.connect(self._on_review_permissions_clicked)
+        banner_layout.addWidget(self.permission_review_button)
+        self.permission_banner.setVisible(False)
+        layout.addWidget(self.permission_banner)
 
         self.scroll_area = QScrollArea()
         self.scroll_area.setWidgetResizable(True)
@@ -359,9 +370,86 @@ class MainWindow(QWidget):
         self.scroll_area.setWidget(self.list_container)
         layout.addWidget(self.scroll_area, 1)
 
+        # Bottom telemetry strip: keeps quota and credit badges out of the
+        # narrow header so the title and window controls never crowd.
+        self.telemetry_strip = QFrame()
+        self.telemetry_strip.setObjectName("telemetryStrip")
+        strip_layout = QHBoxLayout(self.telemetry_strip)
+        strip_layout.setContentsMargins(6, 5, 6, 5)
+        strip_layout.setSpacing(5)
+
+        quota_button = QPushButton("...")
+        quota_button.setObjectName("claudeQuotaBadge")
+        quota_button.setIcon(make_icon("quota"))
+        quota_button.setIconSize(QSize(12, 12))
+        quota_button.setCursor(Qt.PointingHandCursor)
+        quota_button.clicked.connect(self._on_claude_quota_clicked)
+        quota_button.setToolTip("Claude plan usage (click to refresh)")
+        quota_button.setVisible(False)
+        self.claude_quota_button = quota_button
+        strip_layout.addWidget(quota_button)
+
+        antigravity_button = QPushButton("...")
+        antigravity_button.setObjectName("antigravityQuotaBadge")
+        antigravity_button.setIcon(QIcon(make_tool_monogram_pixmap("antigravity", 12)))
+        antigravity_button.setIconSize(QSize(12, 12))
+        antigravity_button.setCursor(Qt.PointingHandCursor)
+        antigravity_button.clicked.connect(self._on_antigravity_quota_clicked)
+        antigravity_button.setToolTip("Antigravity plan usage (click to refresh)")
+        antigravity_button.setVisible(False)
+        self.antigravity_quota_button = antigravity_button
+        strip_layout.addWidget(antigravity_button)
+
+        strip_layout.addStretch(1)
+
+        credits_button = QPushButton("...")
+        credits_button.setObjectName("openrouterBadge")
+        credits_button.setIcon(make_icon("credits"))
+        credits_button.setIconSize(QSize(12, 12))
+        credits_button.setCursor(Qt.PointingHandCursor)
+        credits_button.setContextMenuPolicy(Qt.CustomContextMenu)
+        credits_button.customContextMenuRequested.connect(self._show_credits_context_menu)
+        credits_button.clicked.connect(self._on_credits_clicked)
+        credits_button.setToolTip("OpenRouter Balance (click to refresh, right-click for options)")
+        self.credits_button = credits_button
+        strip_layout.addWidget(credits_button)
+
+        aicredits_button = QPushButton("₹ ...")
+        aicredits_button.setObjectName("aicreditsBadge")
+        aicredits_button.setCursor(Qt.PointingHandCursor)
+        aicredits_button.setContextMenuPolicy(Qt.CustomContextMenu)
+        aicredits_button.customContextMenuRequested.connect(self._show_aicredits_context_menu)
+        aicredits_button.clicked.connect(self._on_aicredits_clicked)
+        aicredits_button.setToolTip("AICredits balance (click to refresh, right-click for options)")
+        self.aicredits_button = aicredits_button
+        strip_layout.addWidget(aicredits_button)
+
+        layout.addWidget(self.telemetry_strip)
+
     def _on_hide_clicked(self):
         self.hide()
         self.hidden_to_tray.emit()
+
+    def _on_density_clicked(self):
+        self.set_compact(not self._compact)
+
+    def set_compact(self, compact):
+        self._compact = bool(compact)
+        self._apply_compact_state()
+        self._fit_height_to_content()
+        self._geometry_save_timer.start(GEOMETRY_SAVE_DEBOUNCE_MS)
+
+    def _apply_compact_state(self):
+        _apply_property(self.density_button, "compact", "true" if self._compact else "false")
+        self.density_button.setToolTip(
+            "Switch to detailed rows" if self._compact else "Switch to compact rows"
+        )
+        for row in self._rows.values():
+            row.set_compact(self._compact)
+
+    def _on_review_permissions_clicked(self):
+        if self._pending_sessions:
+            self.review_permissions_requested.emit(list(self._pending_sessions))
 
     def _on_collapse_clicked(self):
         self.set_collapsed(not self._collapsed)
@@ -374,8 +462,35 @@ class MainWindow(QWidget):
 
     def _apply_collapsed_state(self):
         self.scroll_area.setVisible(not self._collapsed)
-        self.collapse_button.setText("▸" if self._collapsed else "▾")
+        self._sync_telemetry_visibility()
+        self._sync_permission_banner()
+        icon_name = "chevron_right" if self._collapsed else "chevron_down"
+        self.collapse_button.setIcon(make_icon(icon_name, "#7fbaa1", 13))
         self.collapse_button.setToolTip("Expand" if self._collapsed else "Collapse")
+
+    def _sync_telemetry_visibility(self):
+        if self._collapsed:
+            self.telemetry_strip.setVisible(False)
+            return
+        any_visible = any(
+            not b.isHidden()
+            for b in (
+                self.claude_quota_button,
+                self.antigravity_quota_button,
+                self.credits_button,
+                self.aicredits_button,
+            )
+        )
+        self.telemetry_strip.setVisible(any_visible)
+
+    def _sync_permission_banner(self):
+        count = len(self._pending_sessions)
+        if count and not self._collapsed:
+            noun = "session needs" if count == 1 else "sessions need"
+            self.permission_banner_label.setText(f"{count} {noun} approval")
+            self.permission_banner.setVisible(True)
+        else:
+            self.permission_banner.setVisible(False)
 
     def _on_row_clicked(self, session):
         if not FOCUS_SCRIPT_PATH.exists() or not session.shell_pid:
@@ -409,7 +524,7 @@ class MainWindow(QWidget):
         for index, session in enumerate(sessions):
             row = self._rows.get(session.session_id)
             if row is None:
-                row = SessionRow(session)
+                row = SessionRow(session, compact=self._compact)
                 row.clicked.connect(self._on_row_clicked)
                 self._rows[session.session_id] = row
                 self.list_layout.insertWidget(index, row)
@@ -424,15 +539,18 @@ class MainWindow(QWidget):
         self.count_label.setText(self._count_text(sessions))
         self.empty_label.setVisible(not sessions)
 
-        needs_permission = any(s.display_status == "permission" for s in sessions)
+        self._pending_sessions = [s for s in sessions if s.display_status == "permission"]
+        needs_permission = bool(self._pending_sessions)
+        self._sync_permission_banner()
         self._update_blink_timer(needs_permission)
         self.permission_state_changed.emit(needs_permission)
         self._update_openrouter_badge()
         self._update_aicredits_badge()
         self._update_claude_quota_badge()
         self._update_antigravity_quota_badge()
+        self._sync_telemetry_visibility()
         recent_changed = self._refresh_recent(sessions)
-        fit_sig = (len(sessions), bool(sessions), self._last_recent_sig)
+        fit_sig = (len(sessions), bool(sessions), len(self._pending_sessions), self._compact, self._last_recent_sig)
         if fit_sig != self._last_fit_sig or recent_changed:
             self._last_fit_sig = fit_sig
             QTimer.singleShot(0, self._fit_height_to_content)
@@ -650,15 +768,8 @@ class MainWindow(QWidget):
         QTimer.singleShot(1000, self._update_openrouter_badge)
 
     def _credit_menu(self):
-        """Styled context menu shared by the OpenRouter and AICredits badges."""
-        menu = QMenu(self)
-        menu.setStyleSheet(
-            "QMenu { background-color: #061a14; color: #d1fae5; border: 1px solid rgba(0, 168, 107, 70); "
-            "border-radius: 6px; padding: 4px; } "
-            "QMenu::item { padding: 6px 14px; border-radius: 4px; } "
-            "QMenu::item:selected { background-color: rgba(0, 168, 107, 45); color: #ffffff; }"
-        )
-        return menu
+        """Context menu shared by the OpenRouter and AICredits badges (styled in style.qss)."""
+        return QMenu(self)
 
     def _show_credits_context_menu(self, pos):
         menu = self._credit_menu()
@@ -861,28 +972,42 @@ class MainWindow(QWidget):
 
         self.move(int(target_x), int(target_y))
 
-    def _fit_height_to_content(self):
+    def _fit_height_to_content(self, animate=False):
         self.list_layout.invalidate()
         self.list_layout.activate()
         margins = self._root_layout.contentsMargins()
+        spacing = self._root_layout.spacing()
         header_height = self._header.sizeHint().height() + margins.top() + margins.bottom()
 
         if self._collapsed:
             target_height = header_height
         else:
             content_height = self.list_layout.sizeHint().height()
-            target_height = header_height + self._root_layout.spacing() + content_height
+            extra = 0
+            if not self.permission_banner.isHidden():
+                extra += self.permission_banner.sizeHint().height() + spacing
+            if not self.telemetry_strip.isHidden():
+                extra += self.telemetry_strip.sizeHint().height() + spacing
+            target_height = header_height + spacing + content_height + extra
             target_height = max(MIN_WINDOW_HEIGHT, min(target_height, self._max_window_height()))
 
         current = self.geometry()
         if target_height != current.height():
             delta = target_height - current.height()
-            if self._anchor_avatar and self._anchor_avatar.isVisible():
-                # Expand upward so the bottom stays aligned right above the avatar
-                new_y = current.y() - delta
-                self.setGeometry(current.x(), new_y, current.width(), target_height)
+            new_y = current.y() - delta if (self._anchor_avatar and self._anchor_avatar.isVisible()) else current.y()
+            target_rect = QRect(current.x(), new_y, current.width(), target_height)
+            if animate and self.isVisible():
+                if self._height_anim is not None:
+                    self._height_anim.stop()
+                anim = QPropertyAnimation(self, b"geometry", self)
+                anim.setDuration(140)
+                anim.setEasingCurve(QEasingCurve.OutCubic)
+                anim.setStartValue(current)
+                anim.setEndValue(target_rect)
+                self._height_anim = anim
+                anim.start()
             else:
-                self.resize(current.width(), target_height)
+                self.setGeometry(target_rect)
 
     def mousePressEvent(self, event):
         # The auto-height logic owns the vertical dimension, but width is
@@ -916,6 +1041,7 @@ class MainWindow(QWidget):
                 "width": geo.width(),
                 "height": geo.height(),
                 "collapsed": self._collapsed,
+                "compact": self._compact,
                 "recentExpanded": self._recent_expanded,
             }
         )
