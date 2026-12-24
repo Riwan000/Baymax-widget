@@ -73,6 +73,16 @@ def test_every_poll_looks_for_something_to_celebrate():
     assert "cheer(project);\n    remember({ [project.id]: project.stage.id });" in source.replace("\r\n", "\n")
 
 
+# Ends the process on the spot. os._exit() still lets Windows shut the browser
+# engine down, which now and then never returned: the test had long passed, and
+# failed on its time limit.
+END_NOW = (
+    "\nsys.stdout.flush()\n"
+    "import ctypes\n"
+    "ctypes.windll.kernel32.TerminateProcess(ctypes.c_void_p(-1), 0)\n"
+)
+
+
 def in_a_window(code, **env):
     """Runs `code` with a MissionControlWindow called `window`, in a process of
     its own: Qt allows one QApplication, and reads the flags only once."""
@@ -87,7 +97,7 @@ def in_a_window(code, **env):
     )
     clean = {k: v for k, v in os.environ.items() if k != "QTWEBENGINE_CHROMIUM_FLAGS"}
     result = subprocess.run(
-        [sys.executable, "-c", setup + code + "\nsys.stdout.flush(); os._exit(0)"], cwd=ROOT,
+        [sys.executable, "-c", setup + code + END_NOW], cwd=ROOT,
         env={**clean, "QT_QPA_PLATFORM": "offscreen", **env}, capture_output=True, text=True, timeout=60,
     )
     assert result.returncode == 0, result.stderr
