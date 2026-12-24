@@ -1,6 +1,7 @@
 """Tests for the widget's status-file reader (status_store.py)."""
 
 import json
+import os
 import time
 
 import pytest
@@ -332,3 +333,30 @@ class TestSimplifyDescription:
     def test_simplify_tool_detail_python_script(self):
         raw = 'Running python - <<\'PYEOF\' p="test_variant.py" s=open(p).read()'
         assert status_store.simplify_tool_detail("Bash", raw) == "Running python script (test_variant.py)"
+
+
+class TestFileCache:
+    def _write(self, path, request_id, mtime_ns):
+        path.write_text(json.dumps({
+            "sessionId": "s", "status": "permission",
+            "updatedAt": time.time(), "permRequestId": request_id,
+        }), encoding="utf-8")
+        os.utime(path, ns=(mtime_ns, mtime_ns))
+
+    def test_replaced_request_is_seen_despite_equal_timestamp_and_size(self, tmp_path):
+        path = tmp_path / "s.json"
+        now = time.time_ns()
+        self._write(path, "9" * 16, now)
+        assert status_store._load_one(path).perm_request_id == "9" * 16
+        self._write(path, "a" * 16, now)
+        assert status_store._load_one(path).perm_request_id == "a" * 16
+
+    def test_settled_file_is_read_only_once(self, tmp_path, monkeypatch):
+        path = tmp_path / "s.json"
+        self._write(path, "9" * 16, time.time_ns() - 60_000_000_000)
+        reads = []
+        real_loads = json.loads
+        monkeypatch.setattr(status_store.json, "loads", lambda text: reads.append(1) or real_loads(text))
+        status_store._load_one(path)
+        status_store._load_one(path)
+        assert len(reads) == 1

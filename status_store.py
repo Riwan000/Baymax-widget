@@ -226,6 +226,10 @@ def _encodable(fields):
 
 _file_cache = {}  # str(path) -> ((st_mtime_ns, st_size), parsed_fields_dict)
 _FILE_CACHE_MAX = 256
+# Two writes in quick succession can leave the same timestamp, and one request id
+# is as long as the next, so the size matches too. Cached at once, a new
+# permission request stayed hidden behind the one it replaced.
+_FILE_SETTLED_NS = 2_000_000_000
 
 
 def clear_cache():
@@ -245,6 +249,8 @@ def _load_one(path):
     if cached is not None and cached[0] == sig:
         fields = cached[1]
     else:
+        # Taken before the read: a write during it must count as recent.
+        is_settled = time.time_ns() - st.st_mtime_ns > _FILE_SETTLED_NS
         try:
             data = _encodable(json.loads(path.read_text(encoding="utf-8")))
         except (OSError, ValueError):
@@ -295,9 +301,10 @@ def _load_one(path):
             "turn_started_at": float(data.get("turnStartedAt") or 0.0),
             "prompt": task_desc or raw_prompt,
         }
-        if len(_file_cache) >= _FILE_CACHE_MAX:
-            _file_cache.clear()
-        _file_cache[cache_key] = (sig, fields)
+        if is_settled:
+            if len(_file_cache) >= _FILE_CACHE_MAX:
+                _file_cache.clear()
+            _file_cache[cache_key] = (sig, fields)
 
     age = time.time() - fields["updated_at"]
     if age > INACTIVE_TIMEOUT_SECONDS:
