@@ -449,6 +449,24 @@ def test_handle_chat_message_sends_typing_and_reply(unpaired):
     assert len(bot._CHAT_HISTORIES[1000]) == 2
 
 
+def test_typing_is_shown_even_when_the_reply_is_instant(unpaired, monkeypatch):
+    def finished(loop, executor, func, *args):
+        future = loop.create_future()
+        future.set_result({"response": "Hey!"})
+        return future
+
+    monkeypatch.setattr(asyncio.BaseEventLoop, "run_in_executor", finished)
+    bot._CHAT_HISTORIES.clear()
+    config.save_config(allowed_user_id=1000)
+    update, context = _update(1000)
+    update.message.text = "hey rafiq"
+
+    asyncio.run(bot.handle_chat_message(update, context))
+
+    context.bot.send_chat_action.assert_called()
+    update.message.reply_text.assert_called_once_with("Hey!")
+
+
 def test_excalidraw_diagram_screenshot_flow(unpaired, tmp_path):
     from companion.brain import excalidraw_render, knowledge
 

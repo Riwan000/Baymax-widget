@@ -661,6 +661,8 @@ async def handle_chat_message(update: Update, context: ContextTypes.DEFAULT_TYPE
 
     # Send one typing action immediately, then refresh every 4s if inference takes >5s.
     typing_task = asyncio.create_task(_keep_typing(context.bot, chat_id))
+    # Lets the task start: a reply that is ready at once cancelled it before that.
+    await asyncio.sleep(0)
 
     state = {
         "user_message": user_text,
