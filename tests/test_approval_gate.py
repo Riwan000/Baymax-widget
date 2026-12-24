@@ -283,7 +283,22 @@ def popup(status_dir, monkeypatch):
 def settle():
     from PySide6.QtTest import QTest
 
-    QTest.qWait(30)
+    # In rounds: a card is laid out, painted and only then checked, each in a
+    # later turn of the event loop. On a busy PC one turn can outlast a single
+    # wait, which then ends before the check has run.
+    for _ in range(5):
+        QTest.qWait(10)
+
+
+def wait_for_approval(card):
+    """For a card that should become approvable: however slow the PC is, only
+    one that never does may fail the test."""
+    from PySide6.QtTest import QTest
+
+    deadline = time.monotonic() + 5
+    while not buttons(card)["Allow"]:
+        assert time.monotonic() < deadline, "the card never became approvable"
+        QTest.qWait(10)
 
 
 def buttons(card):
@@ -300,6 +315,7 @@ class TestPopup:
     def test_a_short_request_needs_no_scrolling(self, pending, popup):
         pending()
         card = popup()._cards["s1"]
+        wait_for_approval(card)
         assert buttons(card) == {"Allow": True, "Always": True, "Deny": True}
         assert not card._hint_label.isVisible()
         card._btn_always.click()
@@ -316,6 +332,7 @@ class TestPopup:
         assert buttons(card)["Allow"] is False
         place = card._btn_allow.mapToGlobal(card._btn_allow.rect().topLeft())
         scroll_to_end(card)
+        wait_for_approval(card)
         assert buttons(card) == {"Allow": True, "Always": True, "Deny": True}
         assert not card._hint_label.isVisible()
         card.window()._auto_refresh()
@@ -356,12 +373,11 @@ class TestPopup:
             pending(f"s{i:02}", permRequestId=f"{i:032x}", alertFull="Bash\n" + "\n".join("abcdefgh"))
         window = popup()
         first, *_, last = window._cards.values()
-        assert buttons(first)["Allow"] is True
+        wait_for_approval(first)
         assert buttons(last)["Allow"] is False
         bar = window._card_list.verticalScrollBar()
         bar.setValue(bar.maximum())
-        settle()
-        assert buttons(last)["Allow"] is True
+        wait_for_approval(last)
 
     def test_a_part_dragged_off_the_screen_was_not_read(self, pending, popup):
         pending()
